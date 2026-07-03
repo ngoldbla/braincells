@@ -8,7 +8,7 @@
  * The whole database lives in a single OPFS file (`opfs://brain-cells.db`);
  * each sheet is a table plus a row in the `_sheets` catalog table. When OPFS
  * is unavailable (e.g. private browsing on some browsers) the engine falls
- * back to an in-memory database and reports `persistent: false`.
+ * back to an in-memory database and reports it through `getEngineMode()`.
  */
 import * as duckdb from '@duckdb/duckdb-wasm';
 import type { Table } from 'apache-arrow';
@@ -29,14 +29,43 @@ import type {
 
 const DB_PATH = 'opfs://brain-cells.db';
 const PERSIST_REQUESTED_KEY = 'braincells.storage.persist-requested';
+/** Web Lock held by the tab that owns the OPFS database (single-writer). */
+const TAB_LOCK_NAME = 'braincells-db';
+
+/**
+ * How the engine's storage ended up:
+ * - 'persistent': the OPFS database is open; data survives the tab.
+ * - 'memory': OPFS is unavailable (e.g. private browsing); data is ephemeral.
+ * - 'locked': another tab already owns the OPFS database, so this tab runs
+ *   in-memory. Data typed here is ephemeral AND invisible to the other tab.
+ */
+export type EngineMode = 'persistent' | 'memory' | 'locked';
 
 interface EngineState {
   db: duckdb.AsyncDuckDB;
   conn: duckdb.AsyncDuckDBConnection;
-  persistent: boolean;
+  mode: EngineMode;
 }
 
 let statePromise: Promise<EngineState> | null = null;
+
+// ---------------------------------------------------------------------------
+// Engine issues: asynchronous storage failures (a debounced CHECKPOINT that
+// couldn't flush, e.g. quota exceeded) that no caller is awaiting. Pages
+// subscribe and surface them — a durability failure must never be silent.
+// ---------------------------------------------------------------------------
+
+type EngineIssueListener = (message: string) => void;
+const issueListeners = new Set<EngineIssueListener>();
+
+export function subscribeEngineIssues(listener: EngineIssueListener): () => void {
+  issueListeners.add(listener);
+  return () => issueListeners.delete(listener);
+}
+
+function notifyEngineIssue(message: string): void {
+  for (const listener of issueListeners) listener(message);
+}
 
 /**
  * DuckDB-WASM assets are served same-origin from /duckdb-dist, staged into
@@ -75,6 +104,65 @@ async function resolveBundle(): Promise<duckdb.DuckDBBundle> {
   return duckdb.selectBundle(bundles);
 }
 
+/**
+ * Try to take the cross-tab writer lock. OPFS DuckDB files are single-writer:
+ * without this, a second tab's `db.open()` fails and it silently ran
+ * in-memory — looking fully functional while every edit was doomed to vanish
+ * on close. The lock is held (never released) for the page's lifetime; the
+ * browser releases it when the tab goes away.
+ */
+async function acquireTabLock(): Promise<boolean> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks?.request) return true; // no Web Locks API: keep the old behavior
+  return new Promise((resolve) => {
+    locks
+      .request(TAB_LOCK_NAME, { ifAvailable: true }, (lock) => {
+        resolve(lock !== null);
+        if (lock === null) return undefined;
+        return new Promise<void>(() => {}); // hold until the tab closes
+      })
+      .catch(() => resolve(true));
+  });
+}
+
+/**
+ * Current schema version, stamped into `_meta`. Bump it together with an
+ * entry in MIGRATIONS — `CREATE TABLE IF NOT EXISTS` alone cannot alter
+ * tables that already exist in a user's OPFS database.
+ */
+const SCHEMA_VERSION = 1;
+
+/** MIGRATIONS[v] upgrades a version-v database to version v+1. */
+const MIGRATIONS: Record<number, (conn: duckdb.AsyncDuckDBConnection) => Promise<void>> =
+  {};
+
+async function migrateSchema(conn: duckdb.AsyncDuckDBConnection): Promise<void> {
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS _meta (
+      key VARCHAR PRIMARY KEY,
+      value VARCHAR NOT NULL
+    )
+  `);
+  const raw = await scalar(conn, `SELECT value FROM _meta WHERE key = 'schema_version'`);
+  // Databases predating _meta have today's schema; stamp them as version 1.
+  let version = raw === null ? SCHEMA_VERSION : Number(raw);
+  if (!Number.isInteger(version) || version < 1) version = SCHEMA_VERSION;
+  if (version > SCHEMA_VERSION) {
+    throw new Error(
+      `This database was created by a newer version of Brain Cells (schema v${version}); refusing to modify it.`,
+    );
+  }
+  for (; version < SCHEMA_VERSION; version++) {
+    const migrate = MIGRATIONS[version];
+    if (!migrate) throw new Error(`Missing migration from schema v${version}`);
+    await migrate(conn);
+  }
+  await conn.query(
+    `INSERT OR REPLACE INTO _meta (key, value)
+     VALUES ('schema_version', ${lit(String(SCHEMA_VERSION))})`,
+  );
+}
+
 async function boot(): Promise<EngineState> {
   const bundle = await resolveBundle();
   if (!bundle.mainWorker) throw new Error('No DuckDB-WASM worker bundle available');
@@ -90,12 +178,17 @@ async function boot(): Promise<EngineState> {
   await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
   URL.revokeObjectURL(workerUrl);
 
-  let persistent = true;
-  try {
-    await db.open({ path: DB_PATH, accessMode: duckdb.DuckDBAccessMode.READ_WRITE });
-  } catch {
-    persistent = false;
+  let mode: EngineMode = 'persistent';
+  if (!(await acquireTabLock())) {
+    mode = 'locked';
     await db.open({ path: ':memory:' });
+  } else {
+    try {
+      await db.open({ path: DB_PATH, accessMode: duckdb.DuckDBAccessMode.READ_WRITE });
+    } catch {
+      mode = 'memory';
+      await db.open({ path: ':memory:' });
+    }
   }
 
   const conn = await db.connect();
@@ -148,17 +241,32 @@ async function boot(): Promise<EngineState> {
       PRIMARY KEY (sheet_id, column_name, row_id)
     )
   `);
-  return { db, conn, persistent };
+  await migrateSchema(conn);
+  registerFlushOnHide();
+  return { db, conn, mode };
 }
 
 function getState(): Promise<EngineState> {
-  if (!statePromise) statePromise = boot();
+  if (!statePromise) {
+    const booting = boot();
+    // A failed boot must not brick the session: clear the memo so the next
+    // call retries instead of replaying the same cached rejection forever.
+    booting.catch(() => {
+      if (statePromise === booting) statePromise = null;
+    });
+    statePromise = booting;
+  }
   return statePromise;
+}
+
+/** How this tab's storage ended up; see EngineMode. */
+export async function getEngineMode(): Promise<EngineMode> {
+  return (await getState()).mode;
 }
 
 /** True once the engine opened its OPFS-backed database (vs in-memory fallback). */
 export async function isPersistent(): Promise<boolean> {
-  return (await getState()).persistent;
+  return (await getState()).mode === 'persistent';
 }
 
 /**
@@ -175,18 +283,113 @@ async function requestPersistence(): Promise<void> {
   }
 }
 
-/** Flush WAL to the OPFS database file so data survives tab close. */
-async function checkpoint(conn: duckdb.AsyncDuckDBConnection): Promise<void> {
+// ---------------------------------------------------------------------------
+// Write serialization & checkpointing.
+//
+// The app shares one DuckDB connection. The worker already processes queries
+// FIFO, but multi-statement operations (transactions, checkpoint) must not
+// interleave with each other — a CHECKPOINT firing between another
+// operation's BEGIN and COMMIT would fail (or worse). Every exported
+// mutation runs through `serialized`, making the ordering explicit instead
+// of an accident of worker scheduling.
+// ---------------------------------------------------------------------------
+
+let writeChain: Promise<unknown> = Promise.resolve();
+
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const next = writeChain.then(fn, fn);
+  writeChain = next.catch(() => {});
+  return next;
+}
+
+/** BEGIN/COMMIT wrapper; rolls back and rethrows on failure. */
+async function withTransaction<T>(
+  conn: duckdb.AsyncDuckDBConnection,
+  fn: () => Promise<T>,
+): Promise<T> {
+  await conn.query('BEGIN TRANSACTION');
   try {
-    await conn.query('CHECKPOINT');
-  } catch (e) {
-    console.warn('CHECKPOINT failed', e);
+    const result = await fn();
+    await conn.query('COMMIT');
+    return result;
+  } catch (err) {
+    await conn.query('ROLLBACK').catch(() => {});
+    throw err;
   }
 }
 
+/**
+ * Routine writes (cell edits, validations, job status) coalesce their WAL
+ * flush into one trailing checkpoint instead of rewriting the OPFS file per
+ * keystroke-commit. The debounce is short enough that "close the tab right
+ * after typing" is still covered by the pagehide flush below.
+ */
+const CHECKPOINT_DEBOUNCE_MS = 400;
+let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+let checkpointPending = false;
+
+function scheduleCheckpoint(state: EngineState): void {
+  checkpointPending = true;
+  if (checkpointTimer !== null) clearTimeout(checkpointTimer);
+  checkpointTimer = setTimeout(() => {
+    checkpointTimer = null;
+    serialized(() => flushScheduledCheckpoint(state)).catch(() => {});
+  }, CHECKPOINT_DEBOUNCE_MS);
+}
+
+/** Runs inside `serialized`; reports failure instead of swallowing it. */
+async function flushScheduledCheckpoint(state: EngineState): Promise<void> {
+  if (!checkpointPending) return;
+  checkpointPending = false;
+  try {
+    await state.conn.query('CHECKPOINT');
+  } catch (err) {
+    checkpointPending = true; // retry on the next write or flush
+    notifyEngineIssue(
+      `Saving to browser storage failed — recent changes may not survive closing this tab. (${
+        err instanceof Error ? err.message : String(err)
+      })`,
+    );
+  }
+}
+
+/** Flush WAL to the OPFS file now; failures propagate to the caller. */
+async function checkpointNow(state: EngineState): Promise<void> {
+  checkpointPending = false;
+  if (checkpointTimer !== null) {
+    clearTimeout(checkpointTimer);
+    checkpointTimer = null;
+  }
+  await state.conn.query('CHECKPOINT');
+}
+
+/** Debounce-safe durability at tab close: flush when the page hides. */
+let flushOnHideRegistered = false;
+function registerFlushOnHide(): void {
+  if (flushOnHideRegistered || typeof window === 'undefined') return;
+  flushOnHideRegistered = true;
+  const flush = () => {
+    if (!checkpointPending || !statePromise) return;
+    statePromise
+      .then((state) => serialized(() => flushScheduledCheckpoint(state)))
+      .catch(() => {});
+  };
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush();
+  });
+}
+
+/** After a routine write: request persistence once, coalesce the flush. */
 async function afterWrite(state: EngineState): Promise<void> {
   await requestPersistence();
-  await checkpoint(state.conn);
+  scheduleCheckpoint(state);
+}
+
+/** After a one-shot heavyweight write (import, restore): flush now, loudly. */
+async function afterWriteFlush(state: EngineState): Promise<void> {
+  await requestPersistence();
+  await checkpointNow(state);
 }
 
 function normalizeValue(v: unknown): CellValue {
@@ -316,37 +519,47 @@ export async function createSheet(name: string): Promise<string> {
   const state = await getState();
   const id = newSheetId();
   const cols = [0, 1, 2].map((i) => `${ident(defaultColumnName(i))} VARCHAR`).join(', ');
-  await state.conn.query(
-    `CREATE TABLE ${ident(sheetTable(id))} (${ident(ROW_KEY)} BIGINT, ${cols})`,
+  await serialized(() =>
+    withTransaction(state.conn, async () => {
+      await state.conn.query(
+        `CREATE TABLE ${ident(sheetTable(id))} (${ident(ROW_KEY)} BIGINT, ${cols})`,
+      );
+      await state.conn.query(
+        `INSERT INTO ${ident(sheetTable(id))} (${ident(ROW_KEY)})
+         SELECT range FROM range(20)`,
+      );
+      await state.conn.query(
+        `INSERT INTO _sheets (id, name) VALUES (${lit(id)}, ${lit(name)})`,
+      );
+    }),
   );
-  await state.conn.query(
-    `INSERT INTO ${ident(sheetTable(id))} (${ident(ROW_KEY)})
-     SELECT range FROM range(20)`,
-  );
-  await state.conn.query(
-    `INSERT INTO _sheets (id, name) VALUES (${lit(id)}, ${lit(name)})`,
-  );
-  await afterWrite(state);
+  await serialized(() => afterWriteFlush(state));
   return id;
 }
 
 export async function renameSheet(sheetId: string, name: string): Promise<void> {
   const state = await getState();
-  await state.conn.query(
-    `UPDATE _sheets SET name = ${lit(name)}, updated_at = current_timestamp
-     WHERE id = ${lit(sheetId)}`,
+  await serialized(() =>
+    state.conn.query(
+      `UPDATE _sheets SET name = ${lit(name)}, updated_at = current_timestamp
+       WHERE id = ${lit(sheetId)}`,
+    ),
   );
   await afterWrite(state);
 }
 
 export async function deleteSheet(sheetId: string): Promise<void> {
   const state = await getState();
-  await state.conn.query(`DROP TABLE IF EXISTS ${ident(sheetTable(sheetId))}`);
-  await state.conn.query(`DELETE FROM _sheets WHERE id = ${lit(sheetId)}`);
-  await state.conn.query(`DELETE FROM _columns WHERE sheet_id = ${lit(sheetId)}`);
-  await state.conn.query(`DELETE FROM _jobs WHERE sheet_id = ${lit(sheetId)}`);
-  await state.conn.query(`DELETE FROM _validations WHERE sheet_id = ${lit(sheetId)}`);
-  await afterWrite(state);
+  await serialized(() =>
+    withTransaction(state.conn, async () => {
+      await state.conn.query(`DROP TABLE IF EXISTS ${ident(sheetTable(sheetId))}`);
+      await state.conn.query(`DELETE FROM _sheets WHERE id = ${lit(sheetId)}`);
+      await state.conn.query(`DELETE FROM _columns WHERE sheet_id = ${lit(sheetId)}`);
+      await state.conn.query(`DELETE FROM _jobs WHERE sheet_id = ${lit(sheetId)}`);
+      await state.conn.query(`DELETE FROM _validations WHERE sheet_id = ${lit(sheetId)}`);
+    }),
+  );
+  await serialized(() => afterWriteFlush(state));
 }
 
 // ---------------------------------------------------------------------------
@@ -363,15 +576,19 @@ async function createSheetFromQuery(
   sourceQuery: string,
 ): Promise<string> {
   const id = newSheetId();
-  await state.conn.query(
-    `CREATE TABLE ${ident(sheetTable(id))} AS
-     SELECT (row_number() OVER ()) - 1 AS ${ident(ROW_KEY)}, *
-     FROM (${sourceQuery})`,
+  await serialized(() =>
+    withTransaction(state.conn, async () => {
+      await state.conn.query(
+        `CREATE TABLE ${ident(sheetTable(id))} AS
+         SELECT (row_number() OVER ()) - 1 AS ${ident(ROW_KEY)}, *
+         FROM (${sourceQuery})`,
+      );
+      await state.conn.query(
+        `INSERT INTO _sheets (id, name) VALUES (${lit(id)}, ${lit(name)})`,
+      );
+    }),
   );
-  await state.conn.query(
-    `INSERT INTO _sheets (id, name) VALUES (${lit(id)}, ${lit(name)})`,
-  );
-  await afterWrite(state);
+  await serialized(() => afterWriteFlush(state));
   return id;
 }
 
@@ -473,17 +690,106 @@ export async function getRows(
 ): Promise<RowPage> {
   const { conn } = await getState();
   const colList = columnNames.map((c) => ident(c)).join(', ');
+  const select = `SELECT ${ident(ROW_KEY)}${colList ? `, ${colList}` : ''}
+     FROM ${ident(sheetTable(sheetId))}`;
+  const from = Math.floor(offset);
+  const count = Math.floor(limit);
+  // Row keys are dense 0..n-1 by construction (every creation path numbers
+  // rows contiguously and rows are never deleted), so a page is a row-key
+  // range — constant cost via zone maps, unlike OFFSET which re-scans and
+  // sorts everything before it. A short page at a non-final offset would
+  // mean a gap; fall back to the OFFSET path in that case rather than
+  // misalign the grid.
+  const ranged = await conn.query(
+    `${select}
+     WHERE ${ident(ROW_KEY)} >= ${from} AND ${ident(ROW_KEY)} < ${from + count}
+     ORDER BY ${ident(ROW_KEY)}`,
+  );
+  let { rows } = tableToRows(ranged);
+  if (rows.length < count) {
+    const fallback = await conn.query(
+      `${select}
+       ORDER BY ${ident(ROW_KEY)}
+       LIMIT ${count} OFFSET ${from}`,
+    );
+    rows = tableToRows(fallback).rows;
+  }
+  return {
+    rowIds: rows.map((r) => Number(r[0])),
+    rows: rows.map((r) => r.slice(1)),
+  };
+}
+
+/**
+ * Count the rows a generation run still needs to fill: target cell empty
+ * (or all rows, when overwriting), excluding validated rows. The filter
+ * runs in SQL so the generator never materializes the whole sheet in JS.
+ */
+export async function countPendingRows(
+  sheetId: string,
+  column: string,
+  opts: { overwrite: boolean; excludeRowIds: number[] },
+): Promise<number> {
+  const { conn } = await getState();
+  return Number(
+    await scalar(
+      conn,
+      `SELECT count(*) FROM ${ident(sheetTable(sheetId))}
+       ${pendingWhere(column, opts)}`,
+    ),
+  );
+}
+
+/**
+ * Fetch the next chunk of rows needing generation, with the referenced
+ * input columns, ordered by row key. `afterRowKey` is the streaming cursor:
+ * pass the last row key of the previous chunk.
+ */
+export async function getPendingRows(
+  sheetId: string,
+  column: string,
+  refColumns: string[],
+  opts: {
+    overwrite: boolean;
+    excludeRowIds: number[];
+    afterRowKey: number | null;
+    limit: number;
+  },
+): Promise<RowPage> {
+  const { conn } = await getState();
+  const colList = refColumns.map((c) => `, ${ident(c)}`).join('');
+  const cursor =
+    opts.afterRowKey === null
+      ? ''
+      : ` AND ${ident(ROW_KEY)} > ${Math.floor(opts.afterRowKey)}`;
   const table = await conn.query(
-    `SELECT ${ident(ROW_KEY)}${colList ? `, ${colList}` : ''}
+    `SELECT ${ident(ROW_KEY)}${colList}
      FROM ${ident(sheetTable(sheetId))}
+     ${pendingWhere(column, opts)}${cursor}
      ORDER BY ${ident(ROW_KEY)}
-     LIMIT ${Math.floor(limit)} OFFSET ${Math.floor(offset)}`,
+     LIMIT ${Math.max(1, Math.floor(opts.limit))}`,
   );
   const { rows } = tableToRows(table);
   return {
     rowIds: rows.map((r) => Number(r[0])),
     rows: rows.map((r) => r.slice(1)),
   };
+}
+
+function pendingWhere(
+  column: string,
+  opts: { overwrite: boolean; excludeRowIds: number[] },
+): string {
+  const clauses: string[] = [];
+  if (!opts.overwrite) {
+    // CAST covers non-VARCHAR columns, where a bare `= ''` comparison errors.
+    clauses.push(`(${ident(column)} IS NULL OR CAST(${ident(column)} AS VARCHAR) = '')`);
+  }
+  if (opts.excludeRowIds.length) {
+    const ids = opts.excludeRowIds.map((id) => Math.floor(id)).join(', ');
+    clauses.push(`${ident(ROW_KEY)} NOT IN (${ids})`);
+  }
+  return clauses.length ? `WHERE ${clauses.join(' AND ')}` : 'WHERE true';
 }
 
 /**
@@ -549,26 +855,28 @@ export async function updateCell(
     }
   };
   let promotedColumn: string | null = null;
-  try {
-    await runUpdate();
-  } catch (err) {
-    if (!isTypeMismatch(err)) throw err;
-    await state.conn.query(
-      `ALTER TABLE ${ident(sheetTable(sheetId))}
-       ALTER COLUMN ${ident(column)} SET DATA TYPE VARCHAR`,
-    );
-    await runUpdate();
-    promotedColumn = column;
-  }
-  await touchSheet(state.conn, sheetId);
+  await serialized(async () => {
+    try {
+      await runUpdate();
+    } catch (err) {
+      if (!isTypeMismatch(err)) throw err;
+      await state.conn.query(
+        `ALTER TABLE ${ident(sheetTable(sheetId))}
+         ALTER COLUMN ${ident(column)} SET DATA TYPE VARCHAR`,
+      );
+      await runUpdate();
+      promotedColumn = column;
+    }
+    await touchSheet(state.conn, sheetId);
+  });
   await afterWrite(state);
   return { promotedColumn };
 }
 
 /**
- * Update many cells in one column with a single prepared statement and one
- * checkpoint — the write path for AI column generation. Same VARCHAR
- * promotion semantics as updateCell.
+ * Update many cells in one column in a single statement — the write path
+ * for AI column generation. One `UPDATE … FROM (VALUES …)` instead of one
+ * worker round-trip per row. Same VARCHAR promotion semantics as updateCell.
  */
 export async function updateColumnCells(
   sheetId: string,
@@ -577,31 +885,36 @@ export async function updateColumnCells(
 ): Promise<CellUpdateResult> {
   if (!updates.length) return { promotedColumn: null };
   const state = await getState();
-  const run = async () => {
-    const stmt = await state.conn.prepare(
+  const values = updates
+    .map(
+      (u) =>
+        `(${Math.floor(u.rowId)}, ${
+          u.value === null ? 'CAST(NULL AS VARCHAR)' : lit(u.value)
+        })`,
+    )
+    .join(', ');
+  const run = () =>
+    state.conn.query(
       `UPDATE ${ident(sheetTable(sheetId))}
-       SET ${ident(column)} = ?
-       WHERE ${ident(ROW_KEY)} = ?`,
+       SET ${ident(column)} = v.new_value
+       FROM (VALUES ${values}) AS v(rid, new_value)
+       WHERE ${ident(sheetTable(sheetId))}.${ident(ROW_KEY)} = v.rid`,
     );
-    try {
-      for (const u of updates) await stmt.query(u.value, u.rowId);
-    } finally {
-      await stmt.close();
-    }
-  };
   let promotedColumn: string | null = null;
-  try {
-    await run();
-  } catch (err) {
-    if (!isTypeMismatch(err)) throw err;
-    await state.conn.query(
-      `ALTER TABLE ${ident(sheetTable(sheetId))}
-       ALTER COLUMN ${ident(column)} SET DATA TYPE VARCHAR`,
-    );
-    await run();
-    promotedColumn = column;
-  }
-  await touchSheet(state.conn, sheetId);
+  await serialized(async () => {
+    try {
+      await run();
+    } catch (err) {
+      if (!isTypeMismatch(err)) throw err;
+      await state.conn.query(
+        `ALTER TABLE ${ident(sheetTable(sheetId))}
+         ALTER COLUMN ${ident(column)} SET DATA TYPE VARCHAR`,
+      );
+      await run();
+      promotedColumn = column;
+    }
+    await touchSheet(state.conn, sheetId);
+  });
   await afterWrite(state);
   return { promotedColumn };
 }
@@ -609,15 +922,17 @@ export async function updateColumnCells(
 /** Append `count` blank rows to the end of the sheet. */
 export async function appendRows(sheetId: string, count: number): Promise<void> {
   const state = await getState();
-  const next = await scalar(
-    state.conn,
-    `SELECT coalesce(max(${ident(ROW_KEY)}), -1) + 1 FROM ${ident(sheetTable(sheetId))}`,
-  );
-  await state.conn.query(
-    `INSERT INTO ${ident(sheetTable(sheetId))} (${ident(ROW_KEY)})
-     SELECT range + ${Number(next)} FROM range(${Math.floor(count)})`,
-  );
-  await touchSheet(state.conn, sheetId);
+  await serialized(async () => {
+    const next = await scalar(
+      state.conn,
+      `SELECT coalesce(max(${ident(ROW_KEY)}), -1) + 1 FROM ${ident(sheetTable(sheetId))}`,
+    );
+    await state.conn.query(
+      `INSERT INTO ${ident(sheetTable(sheetId))} (${ident(ROW_KEY)})
+       SELECT range + ${Number(next)} FROM range(${Math.floor(count)})`,
+    );
+    await touchSheet(state.conn, sheetId);
+  });
   await afterWrite(state);
 }
 
@@ -638,10 +953,12 @@ export async function addColumn(sheetId: string, name?: string): Promise<string>
       }
     }
   }
-  await state.conn.query(
-    `ALTER TABLE ${ident(sheetTable(sheetId))} ADD COLUMN ${ident(columnName)} VARCHAR`,
-  );
-  await touchSheet(state.conn, sheetId);
+  await serialized(async () => {
+    await state.conn.query(
+      `ALTER TABLE ${ident(sheetTable(sheetId))} ADD COLUMN ${ident(columnName)} VARCHAR`,
+    );
+    await touchSheet(state.conn, sheetId);
+  });
   await afterWrite(state);
   return columnName;
 }
@@ -652,42 +969,51 @@ export async function renameColumn(
   newName: string,
 ): Promise<void> {
   const state = await getState();
-  await state.conn.query(
-    `ALTER TABLE ${ident(sheetTable(sheetId))}
-     RENAME COLUMN ${ident(oldName)} TO ${ident(newName)}`,
+  await serialized(() =>
+    withTransaction(state.conn, async () => {
+      await state.conn.query(
+        `ALTER TABLE ${ident(sheetTable(sheetId))}
+         RENAME COLUMN ${ident(oldName)} TO ${ident(newName)}`,
+      );
+      await state.conn.query(
+        `UPDATE _columns SET name = ${lit(newName)}
+         WHERE sheet_id = ${lit(sheetId)} AND name = ${lit(oldName)}`,
+      );
+      await state.conn.query(
+        `UPDATE _jobs SET column_name = ${lit(newName)}
+         WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(oldName)}`,
+      );
+      await state.conn.query(
+        `UPDATE _validations SET column_name = ${lit(newName)}
+         WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(oldName)}`,
+      );
+      await touchSheet(state.conn, sheetId);
+    }),
   );
-  await state.conn.query(
-    `UPDATE _columns SET name = ${lit(newName)}
-     WHERE sheet_id = ${lit(sheetId)} AND name = ${lit(oldName)}`,
-  );
-  await state.conn.query(
-    `UPDATE _jobs SET column_name = ${lit(newName)}
-     WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(oldName)}`,
-  );
-  await state.conn.query(
-    `UPDATE _validations SET column_name = ${lit(newName)}
-     WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(oldName)}`,
-  );
-  await touchSheet(state.conn, sheetId);
   await afterWrite(state);
 }
 
 export async function dropColumn(sheetId: string, name: string): Promise<void> {
   const state = await getState();
-  await state.conn.query(
-    `ALTER TABLE ${ident(sheetTable(sheetId))} DROP COLUMN ${ident(name)}`,
+  await serialized(() =>
+    withTransaction(state.conn, async () => {
+      await state.conn.query(
+        `ALTER TABLE ${ident(sheetTable(sheetId))} DROP COLUMN ${ident(name)}`,
+      );
+      await state.conn.query(
+        `DELETE FROM _columns WHERE sheet_id = ${lit(sheetId)} AND name = ${lit(name)}`,
+      );
+      await state.conn.query(
+        `DELETE FROM _jobs
+         WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(name)}`,
+      );
+      await state.conn.query(
+        `DELETE FROM _validations
+         WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(name)}`,
+      );
+      await touchSheet(state.conn, sheetId);
+    }),
   );
-  await state.conn.query(
-    `DELETE FROM _columns WHERE sheet_id = ${lit(sheetId)} AND name = ${lit(name)}`,
-  );
-  await state.conn.query(
-    `DELETE FROM _jobs WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(name)}`,
-  );
-  await state.conn.query(
-    `DELETE FROM _validations
-     WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(name)}`,
-  );
-  await touchSheet(state.conn, sheetId);
   await afterWrite(state);
 }
 
@@ -733,14 +1059,16 @@ export async function setColumnWidth(
 ): Promise<void> {
   const state = await getState();
   const existing = (await getColumnMeta(sheetId)).find((m) => m.name === name);
-  await upsertColumnMeta(state, sheetId, {
-    name,
-    width,
-    kind: existing?.kind ?? 'static',
-    prompt: existing?.prompt ?? null,
-    model: existing?.model ?? null,
-  });
-  await checkpoint(state.conn);
+  await serialized(() =>
+    upsertColumnMeta(state, sheetId, {
+      name,
+      width,
+      kind: existing?.kind ?? 'static',
+      prompt: existing?.prompt ?? null,
+      model: existing?.model ?? null,
+    }),
+  );
+  scheduleCheckpoint(state);
 }
 
 /** Configure (or reconfigure) a column as an AI column. */
@@ -751,12 +1079,14 @@ export async function setColumnConfig(
 ): Promise<void> {
   const state = await getState();
   const existing = (await getColumnMeta(sheetId)).find((m) => m.name === name);
-  await upsertColumnMeta(state, sheetId, {
-    name,
-    width: existing?.width ?? null,
-    ...config,
+  await serialized(async () => {
+    await upsertColumnMeta(state, sheetId, {
+      name,
+      width: existing?.width ?? null,
+      ...config,
+    });
+    await touchSheet(state.conn, sheetId);
   });
-  await touchSheet(state.conn, sheetId);
   await afterWrite(state);
 }
 
@@ -780,13 +1110,16 @@ export async function getJobs(sheetId: string): Promise<GenerationJob[]> {
 /** Record a job (re)entering the queue, or a status transition. */
 export async function upsertJob(sheetId: string, job: GenerationJob): Promise<void> {
   const state = await getState();
-  await state.conn.query(
-    `INSERT OR REPLACE INTO _jobs (sheet_id, column_name, status, batch_size, updated_at)
-     VALUES (${lit(sheetId)}, ${lit(job.column)}, ${lit(job.status)},
-             ${Math.max(1, Math.floor(job.batchSize))}, current_timestamp)`,
-  );
-  // Queue state must survive tab close — that is its whole purpose.
-  await checkpoint(state.conn);
+  await serialized(async () => {
+    await state.conn.query(
+      `INSERT OR REPLACE INTO _jobs (sheet_id, column_name, status, batch_size, updated_at)
+       VALUES (${lit(sheetId)}, ${lit(job.column)}, ${lit(job.status)},
+               ${Math.max(1, Math.floor(job.batchSize))}, current_timestamp)`,
+    );
+    // Queue state must survive tab close — that is its whole purpose — so
+    // flush immediately instead of debouncing, and let failures propagate.
+    await checkpointNow(state);
+  });
 }
 
 export async function setJobStatus(
@@ -795,11 +1128,13 @@ export async function setJobStatus(
   status: JobStatus,
 ): Promise<void> {
   const state = await getState();
-  await state.conn.query(
-    `UPDATE _jobs SET status = ${lit(status)}, updated_at = current_timestamp
-     WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(column)}`,
-  );
-  await checkpoint(state.conn);
+  await serialized(async () => {
+    await state.conn.query(
+      `UPDATE _jobs SET status = ${lit(status)}, updated_at = current_timestamp
+       WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(column)}`,
+    );
+    await checkpointNow(state);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -842,19 +1177,23 @@ export async function setCellValidated(
   validated: boolean,
 ): Promise<void> {
   const state = await getState();
-  if (validated) {
-    await state.conn.query(
-      `INSERT OR REPLACE INTO _validations (sheet_id, column_name, row_id)
-       VALUES (${lit(sheetId)}, ${lit(column)}, ${Math.floor(rowId)})`,
-    );
-  } else {
-    await state.conn.query(
-      `DELETE FROM _validations
-       WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(column)}
-         AND row_id = ${Math.floor(rowId)}`,
-    );
-  }
-  await checkpoint(state.conn);
+  await serialized(async () => {
+    if (validated) {
+      await state.conn.query(
+        `INSERT OR REPLACE INTO _validations (sheet_id, column_name, row_id)
+         VALUES (${lit(sheetId)}, ${lit(column)}, ${Math.floor(rowId)})`,
+      );
+    } else {
+      await state.conn.query(
+        `DELETE FROM _validations
+         WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(column)}
+           AND row_id = ${Math.floor(rowId)}`,
+      );
+    }
+    // The UI tells the user this cell now "teaches future generations";
+    // flush now and let failures propagate so that claim is honest.
+    await checkpointNow(state);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -927,60 +1266,66 @@ export async function importBackupSheet(input: BackupSheetInput): Promise<string
   const stagingTable = `restore_${id}`;
   await state.db.registerFileBuffer(virtualName, input.parquet);
   try {
-    await state.conn.query(`DROP TABLE IF EXISTS ${ident(stagingTable)}`);
-    await state.conn.query(
-      `CREATE TABLE ${ident(stagingTable)} AS
-       SELECT * FROM read_parquet(${lit(virtualName)})`,
-    );
-    const cols = await state.conn.query(`DESCRIBE ${ident(stagingTable)}`);
-    const hasRowKey = tableToRows(cols).rows.some(([c]) => c === ROW_KEY);
-    if (!hasRowKey) {
-      // Tolerate plain Parquet files as backups too.
-      await state.conn.query(
-        `ALTER TABLE ${ident(stagingTable)} ADD COLUMN ${ident(ROW_KEY)} BIGINT`,
-      );
-      await state.conn.query(
-        `UPDATE ${ident(stagingTable)} SET ${ident(ROW_KEY)} = rowid`,
-      );
-    }
-    // Swap in atomically relative to the catalog row.
-    await state.conn.query(`DROP TABLE IF EXISTS ${ident(sheetTable(id))}`);
-    await state.conn.query(
-      `ALTER TABLE ${ident(stagingTable)} RENAME TO ${ident(sheetTable(id))}`,
-    );
-    const createdAt = input.createdAt
-      ? `${lit(input.createdAt)}::TIMESTAMP`
-      : 'current_timestamp';
-    const updatedAt = input.updatedAt
-      ? `${lit(input.updatedAt)}::TIMESTAMP`
-      : 'current_timestamp';
-    await state.conn.query(`DELETE FROM _sheets WHERE id = ${lit(id)}`);
-    await state.conn.query(
-      `INSERT INTO _sheets (id, name, created_at, updated_at)
-       VALUES (${lit(id)}, ${lit(input.name)}, ${createdAt}, ${updatedAt})`,
-    );
-    await state.conn.query(`DELETE FROM _columns WHERE sheet_id = ${lit(id)}`);
-    for (const meta of input.columns ?? []) {
-      await upsertColumnMeta(state, id, meta);
-    }
-    await state.conn.query(`DELETE FROM _jobs WHERE sheet_id = ${lit(id)}`);
-    for (const job of input.jobs ?? []) {
-      await state.conn.query(
-        `INSERT INTO _jobs (sheet_id, column_name, status, batch_size)
-         VALUES (${lit(id)}, ${lit(job.column)}, ${lit(job.status)},
-                 ${Math.max(1, Math.floor(job.batchSize))})`,
-      );
-    }
-    await state.conn.query(`DELETE FROM _validations WHERE sheet_id = ${lit(id)}`);
-    for (const v of input.validations ?? []) {
-      for (const rowId of v.rowIds) {
+    // One transaction end to end: a failure anywhere (bad Parquet, bad
+    // manifest data, tab closing mid-restore) must leave the existing sheet
+    // and catalog exactly as they were — this path DROPs the live table.
+    await serialized(() =>
+      withTransaction(state.conn, async () => {
+        await state.conn.query(`DROP TABLE IF EXISTS ${ident(stagingTable)}`);
         await state.conn.query(
-          `INSERT INTO _validations (sheet_id, column_name, row_id)
-           VALUES (${lit(id)}, ${lit(v.column)}, ${Math.floor(rowId)})`,
+          `CREATE TABLE ${ident(stagingTable)} AS
+           SELECT * FROM read_parquet(${lit(virtualName)})`,
         );
-      }
-    }
-    await afterWrite(state);
+        const cols = await state.conn.query(`DESCRIBE ${ident(stagingTable)}`);
+        const hasRowKey = tableToRows(cols).rows.some(([c]) => c === ROW_KEY);
+        if (!hasRowKey) {
+          // Tolerate plain Parquet files as backups too.
+          await state.conn.query(
+            `ALTER TABLE ${ident(stagingTable)} ADD COLUMN ${ident(ROW_KEY)} BIGINT`,
+          );
+          await state.conn.query(
+            `UPDATE ${ident(stagingTable)} SET ${ident(ROW_KEY)} = rowid`,
+          );
+        }
+        await state.conn.query(`DROP TABLE IF EXISTS ${ident(sheetTable(id))}`);
+        await state.conn.query(
+          `ALTER TABLE ${ident(stagingTable)} RENAME TO ${ident(sheetTable(id))}`,
+        );
+        const createdAt = input.createdAt
+          ? `${lit(input.createdAt)}::TIMESTAMP`
+          : 'current_timestamp';
+        const updatedAt = input.updatedAt
+          ? `${lit(input.updatedAt)}::TIMESTAMP`
+          : 'current_timestamp';
+        await state.conn.query(`DELETE FROM _sheets WHERE id = ${lit(id)}`);
+        await state.conn.query(
+          `INSERT INTO _sheets (id, name, created_at, updated_at)
+           VALUES (${lit(id)}, ${lit(input.name)}, ${createdAt}, ${updatedAt})`,
+        );
+        await state.conn.query(`DELETE FROM _columns WHERE sheet_id = ${lit(id)}`);
+        for (const meta of input.columns ?? []) {
+          await upsertColumnMeta(state, id, meta);
+        }
+        await state.conn.query(`DELETE FROM _jobs WHERE sheet_id = ${lit(id)}`);
+        for (const job of input.jobs ?? []) {
+          await state.conn.query(
+            `INSERT INTO _jobs (sheet_id, column_name, status, batch_size)
+             VALUES (${lit(id)}, ${lit(job.column)}, ${lit(job.status)},
+                     ${Math.max(1, Math.floor(job.batchSize))})`,
+          );
+        }
+        await state.conn.query(`DELETE FROM _validations WHERE sheet_id = ${lit(id)}`);
+        for (const v of input.validations ?? []) {
+          for (const rowId of v.rowIds) {
+            await state.conn.query(
+              `INSERT INTO _validations (sheet_id, column_name, row_id)
+               VALUES (${lit(id)}, ${lit(v.column)}, ${Math.floor(rowId)})`,
+            );
+          }
+        }
+      }),
+    );
+    await serialized(() => afterWriteFlush(state));
     return id;
   } finally {
     await state.db.dropFile(virtualName);

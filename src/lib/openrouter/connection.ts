@@ -17,7 +17,17 @@ export function getStoredKey(): string | null {
 }
 
 export function storeKey(key: string): void {
-  localStorage.setItem(KEY_STORAGE, key);
+  try {
+    localStorage.setItem(KEY_STORAGE, key);
+  } catch (err) {
+    // Storage-restricted contexts (some private-browsing modes, quota):
+    // without this, a *successful* OAuth exchange ended in a raw exception.
+    throw new Error(
+      `This browser blocked saving the OpenRouter key (private browsing, or storage is full). The connection was made but cannot be remembered. (${
+        err instanceof Error ? err.message : String(err)
+      })`,
+    );
+  }
 }
 
 /** Disconnect = delete the key locally. Revocation happens on openrouter.ai. */

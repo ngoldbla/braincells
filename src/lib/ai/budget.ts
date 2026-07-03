@@ -71,15 +71,29 @@ function save(budget: DailyBudget, storage: StorageLike | null): void {
   }
 }
 
-/** Record one request attempt against today's budget and return the new state. */
-export function recordAttempt(
+/**
+ * Record one request attempt against today's budget and return the new
+ * state. The read-modify-write is serialized through the Web Locks API so
+ * two tabs generating at once don't clobber each other's counts and blow
+ * past OpenRouter's real daily cap.
+ */
+export async function recordAttempt(
   now: Date = new Date(),
   storage: StorageLike | null = defaultStorage(),
-): DailyBudget {
-  const budget = getBudget(now, storage);
-  const next = { ...budget, used: budget.used + 1 };
-  save(next, storage);
-  return next;
+): Promise<DailyBudget> {
+  const bump = () => {
+    const budget = getBudget(now, storage);
+    const next = { ...budget, used: budget.used + 1 };
+    save(next, storage);
+    return next;
+  };
+  const locks = (globalThis as { navigator?: Navigator }).navigator?.locks;
+  if (!locks?.request) return bump();
+  try {
+    return await locks.request('braincells-budget', async () => bump());
+  } catch {
+    return bump();
+  }
 }
 
 /** Set the daily cap (e.g. after the user's one-time $10 unlock). */

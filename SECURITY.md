@@ -41,6 +41,12 @@ Further properties worth knowing:
   user's browser and never transits any Brain Cells infrastructure (none
   exists). Disconnecting deletes it locally; revocation happens on
   openrouter.ai.
+- **OAuth CSRF:** the flow deliberately has no `state` parameter —
+  OpenRouter's PKCE flow is not documented to echo one back. Login CSRF is
+  instead mitigated by the one-shot verifier: the callback consumes the
+  verifier stored by *this* browser's `startConnect`, and an
+  attacker-injected authorization code cannot be exchanged against it (the
+  code is bound to the attacker's own challenge).
 - **What leaves the machine:** only prompts sent to the model provider the
   user explicitly connected — for AI columns, that is the prompt template
   plus the referenced cell values of the rows being generated (and of any

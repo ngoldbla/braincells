@@ -2,16 +2,19 @@
  * The budget-aware AI column generator (PRD R11): fills a column by applying
  * a prompt template to each row through a completion provider, packing rows
  * into batched requests. OpenRouter runs are throttled to the free tier's
- * requests-per-minute cap, back off on 429s, and stop cleanly when the daily
- * budget runs out; on-device runs have no meter to respect.
+ * requests-per-minute cap, back off on 429s and transient server errors, and
+ * stop cleanly when the daily budget runs out; on-device runs have no meter
+ * to respect.
  *
  * Resumability is structural: results are written to DuckDB per batch, and a
  * run (re)generates only cells that are still empty — so an interrupted run
- * continues from where it stopped.
+ * continues from where it stopped. The "still empty and not validated"
+ * filter runs in SQL (getPendingRows), streamed with a row-key cursor, so a
+ * 100k-row sheet is never materialized in JS memory.
  */
 import {
-  getRowCount,
-  getRows,
+  countPendingRows,
+  getPendingRows,
   getRowsByIds,
   getValidatedRowIds,
   updateColumnCells,
@@ -30,14 +33,26 @@ import { extractRefs } from './template';
 
 /** OpenRouter's free tier allows ~20 requests/minute; stay just under it. */
 const MIN_REQUEST_INTERVAL_MS = 3100;
-/** Backoff delays after consecutive 429s; give up on the batch afterwards. */
-const RATE_LIMIT_BACKOFF_MS = [5_000, 15_000, 45_000];
+/** Backoff delays after consecutive retryable failures; then give up. */
+const RETRY_BACKOFF_MS = [5_000, 15_000, 45_000];
 /** Abort the run after this many consecutive failed requests. */
 const MAX_CONSECUTIVE_FAILURES = 3;
-/** Rows fetched from DuckDB per scan while looking for empty cells. */
-const SCAN_PAGE_SIZE = 200;
 /** Validated cells included as few-shot examples per prompt (PRD R13). */
 const FEW_SHOT_LIMIT = 5;
+/** Cancel any single request that hasn't answered after this long. */
+const REQUEST_TIMEOUT_MS = 120_000;
+/**
+ * Response-token budget for batched requests: enough for every row's answer
+ * plus JSON overhead. A flat cap (the old 2048) guaranteed truncation for
+ * large batches — the batch failed to parse and fell back to N single
+ * requests, making batching cost MORE budget than not batching.
+ */
+export function batchMaxTokens(rows: number): number {
+  return Math.min(8_000, 512 + 400 * rows);
+}
+
+/** Statuses worth retrying: rate limit and transient server-side failures. */
+const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 export interface GenerateOptions {
   sheetId: string;
@@ -53,6 +68,8 @@ export interface GenerateOptions {
   overwrite: boolean;
   /** Polled between requests; return true to stop cleanly. */
   shouldStop: () => boolean;
+  /** Aborts the in-flight request too, so Stop doesn't wait on a hung call. */
+  signal?: AbortSignal;
   onProgress: (progress: GenerateProgress) => void;
 }
 
@@ -92,37 +109,6 @@ interface PendingRow {
 }
 
 /**
- * Scan the sheet for rows whose target cell needs generating. Validated
- * cells are never regenerated — they are the user's ground truth.
- */
-async function collectPendingRows(
-  opts: GenerateOptions,
-  validated: Set<number>,
-): Promise<PendingRow[]> {
-  const refs = extractRefs(opts.template).filter((r) => r !== opts.column);
-  const columnNames = [opts.column, ...refs];
-  const total = await getRowCount(opts.sheetId);
-  const pending: PendingRow[] = [];
-  for (let offset = 0; offset < total; offset += SCAN_PAGE_SIZE) {
-    const page = await getRows(opts.sheetId, columnNames, offset, SCAN_PAGE_SIZE);
-    for (let i = 0; i < page.rowIds.length; i++) {
-      const rowId = page.rowIds[i];
-      const row = page.rows[i];
-      if (rowId === undefined || row === undefined) continue;
-      if (validated.has(rowId)) continue;
-      const current = row[0];
-      if (!opts.overwrite && current !== null && current !== '') continue;
-      const values: PendingRow['values'] = {};
-      refs.forEach((ref, j) => {
-        values[ref] = row[j + 1] ?? null;
-      });
-      pending.push({ rowId, values });
-    }
-  }
-  return pending;
-}
-
-/**
  * Load up to FEW_SHOT_LIMIT validated cells as few-shot examples: the row's
  * referenced input values plus the approved output.
  */
@@ -151,15 +137,37 @@ async function collectExamples(
   return examples;
 }
 
+/** The user's Stop plus a per-request timeout, combined for fetch. */
+function requestSignal(user: AbortSignal | undefined): AbortSignal | undefined {
+  const timeout =
+    typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      : undefined;
+  const signals = [user, timeout].filter((s): s is AbortSignal => s !== undefined);
+  if (signals.length === 0) return undefined;
+  if (signals.length === 1) return signals[0];
+  return typeof AbortSignal.any === 'function' ? AbortSignal.any(signals) : signals[0];
+}
+
+/** Failures worth a backoff-and-retry rather than a strike against the run. */
+function isTransient(err: unknown): boolean {
+  if (err instanceof OpenRouterRequestError) return RETRYABLE_STATUSES.has(err.status);
+  // Network failure (fetch rejects with TypeError) or the per-request timeout.
+  if (err instanceof TypeError) return true;
+  return err instanceof DOMException && err.name === 'TimeoutError';
+}
+
 /**
  * One request through the provider — throttled, budget-accounted, and
- * 429-retried when the provider is metered (OpenRouter); straight through
- * when it runs on-device. Returns the response text, or null if the run
- * should stop (budget/cancel/persistent rate limit).
+ * retried with backoff on rate limits and transient failures when the
+ * provider is metered (OpenRouter); straight through when it runs
+ * on-device. Returns the response text, or null if the run should stop
+ * (budget/cancel/persistent failure).
  */
 async function requestWithBudget(
   opts: GenerateOptions,
   prompt: string,
+  maxTokens: number | undefined,
   state: { lastRequestAt: number },
   report: (activity: string) => void,
 ): Promise<string | null> {
@@ -172,15 +180,28 @@ async function requestWithBudget(
       if (wait > 0) await sleep(wait);
       if (opts.shouldStop()) return null;
       state.lastRequestAt = Date.now();
-      recordAttempt();
+      await recordAttempt();
     }
     try {
-      return await opts.provider.complete({ system: SYSTEM_PROMPT, prompt });
+      return await opts.provider.complete({
+        system: SYSTEM_PROMPT,
+        prompt,
+        maxTokens,
+        signal: requestSignal(opts.signal),
+      });
     } catch (err) {
-      if (metered && err instanceof OpenRouterRequestError && err.status === 429) {
-        const backoff = RATE_LIMIT_BACKOFF_MS[attempt];
+      // The user's Stop aborts the in-flight request; that's a clean stop,
+      // not a failure.
+      if (opts.signal?.aborted || opts.shouldStop()) return null;
+      if (metered && isTransient(err)) {
+        const backoff = RETRY_BACKOFF_MS[attempt];
         if (backoff === undefined) throw err;
-        report(`rate limited — waiting ${Math.round(backoff / 1000)}s`);
+        const status = err instanceof OpenRouterRequestError ? err.status : null;
+        report(
+          status === 429
+            ? `rate limited — waiting ${Math.round(backoff / 1000)}s`
+            : `request failed${status ? ` (${status})` : ''} — retrying in ${Math.round(backoff / 1000)}s`,
+        );
         await sleep(backoff);
         continue;
       }
@@ -192,12 +213,17 @@ async function requestWithBudget(
 /** Fill the target column. Writes results per batch; safe to re-run anytime. */
 export async function generateColumn(opts: GenerateOptions): Promise<GenerateResult> {
   const validatedIds = await getValidatedRowIds(opts.sheetId, opts.column);
-  const pending = await collectPendingRows(opts, new Set(validatedIds));
+  const refs = extractRefs(opts.template).filter((r) => r !== opts.column);
+  const pendingFilter = { overwrite: opts.overwrite, excludeRowIds: validatedIds };
+  const target = await countPendingRows(opts.sheetId, opts.column, pendingFilter);
   const examples = await collectExamples(opts, validatedIds);
   const notes: string[] = [];
   let generated = 0;
+  let processed = 0;
+  let emptyOutputs = 0;
   let promoted = false;
   let consecutiveFailures = 0;
+  let cursor: number | null = null;
   const state = { lastRequestAt: 0 };
   const batchSize = Math.max(1, Math.floor(opts.batchSize));
   const metered = opts.provider.kind === 'openrouter';
@@ -206,14 +232,14 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
     const budget = metered ? getBudget() : null;
     opts.onProgress({
       generated,
-      target: pending.length,
+      target,
       budgetUsed: budget ? budget.used : null,
       budgetLimit: budget ? budget.limit : null,
       activity,
     });
   };
-  report(pending.length ? 'starting' : 'nothing to generate');
-  if (pending.length) {
+  report(target ? 'starting' : 'nothing to generate');
+  if (target) {
     // On-device models pay a one-time download/compile here; surface it.
     await opts.provider.prepare(report);
   }
@@ -230,15 +256,41 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
     );
     if (promotedColumn) promoted = true;
     generated += updates.filter((u) => u.value !== null).length;
+    emptyOutputs += updates.filter((u) => u.value === null).length;
   };
 
-  for (let start = 0; start < pending.length; start += batchSize) {
-    if (opts.shouldStop()) return { reason: 'cancelled', generated, notes, promoted };
-    if (metered && remaining(getBudget()) <= 0) {
-      return { reason: 'budget-exhausted', generated, notes, promoted };
+  const finish = (reason: StopReason): GenerateResult => {
+    if (emptyOutputs > 0) {
+      notes.push(
+        `${emptyOutputs} row${emptyOutputs === 1 ? '' : 's'} got an empty response and stayed blank; a future run retries them.`,
+      );
     }
-    const batch = pending.slice(start, start + batchSize);
-    report(`generating rows ${start + 1}–${start + batch.length} of ${pending.length}`);
+    return { reason, generated, notes, promoted };
+  };
+
+  while (true) {
+    if (opts.shouldStop()) return finish('cancelled');
+    if (metered && remaining(getBudget()) <= 0) {
+      return finish(processed >= target ? 'complete' : 'budget-exhausted');
+    }
+    // Stream the next chunk of still-empty rows; the cursor means a row that
+    // produced an empty response isn't re-requested within this run.
+    const page = await getPendingRows(opts.sheetId, opts.column, refs, {
+      ...pendingFilter,
+      afterRowKey: cursor,
+      limit: batchSize,
+    });
+    if (!page.rowIds.length) break;
+    cursor = page.rowIds[page.rowIds.length - 1] ?? cursor;
+    const batch: PendingRow[] = page.rowIds.map((rowId, i) => {
+      const values: PendingRow['values'] = {};
+      refs.forEach((ref, j) => {
+        const value = page.rows[i]?.[j];
+        values[ref] = value === undefined ? null : value;
+      });
+      return { rowId, values };
+    });
+    report(`generating rows ${processed + 1}–${processed + batch.length} of ${target}`);
 
     try {
       if (batch.length === 1) {
@@ -247,6 +299,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
         const text = await requestWithBudget(
           opts,
           buildSinglePrompt(opts.template, row.values, examples),
+          undefined,
           state,
           report,
         );
@@ -260,6 +313,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
             batch.map((r) => r.values),
             examples,
           ),
+          batchMaxTokens(batch.length),
           state,
           report,
         );
@@ -279,6 +333,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
             const single = await requestWithBudget(
               opts,
               buildSinglePrompt(opts.template, row.values, examples),
+              undefined,
               state,
               report,
             );
@@ -291,20 +346,27 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
     } catch (err) {
       consecutiveFailures++;
       notes.push(
-        `Rows ${start + 1}–${start + batch.length} failed: ${
+        `Rows ${processed + 1}–${processed + batch.length} failed: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
       if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-        return { reason: 'too-many-failures', generated, notes, promoted };
+        return finish('too-many-failures');
       }
     }
+    processed += batch.length;
     report('writing results');
   }
 
-  if (opts.shouldStop()) return { reason: 'cancelled', generated, notes, promoted };
-  if (metered && remaining(getBudget()) <= 0 && generated < pending.length) {
-    return { reason: 'budget-exhausted', generated, notes, promoted };
+  if (opts.shouldStop()) return finish('cancelled');
+  if (metered && remaining(getBudget()) <= 0 && processed < target) {
+    return finish('budget-exhausted');
   }
-  return { reason: 'complete', generated, notes, promoted };
+  // A run that attempted work, produced nothing, and ended on a failure is
+  // a failure — reporting it 'complete' would mark the job done and bury
+  // the errors in the notes.
+  if (consecutiveFailures > 0 && generated === 0 && processed > 0) {
+    return finish('too-many-failures');
+  }
+  return finish('complete');
 }

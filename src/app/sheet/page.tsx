@@ -7,12 +7,8 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { type AIColumnConfig, AIColumnDialog } from '@/components/AIColumnDialog';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
 import { getBudget, remaining } from '@/lib/ai/budget';
-import {
-  type GenerateProgress,
-  type GenerateResult,
-  generateColumn,
-  type StopReason,
-} from '@/lib/ai/generate';
+import { type GenerateProgress, generateColumn } from '@/lib/ai/generate';
+import { describeResult, jobStatusFor, resumeQueuedJobs } from '@/lib/ai/lifecycle';
 import { isLocalModel } from '@/lib/ai/local';
 import { createProvider } from '@/lib/ai/provider';
 import {
@@ -29,15 +25,10 @@ import {
   renameSheet,
   setColumnConfig,
   setJobStatus,
+  subscribeEngineIssues,
   upsertJob,
 } from '@/lib/duckdb/engine';
-import type {
-  ColumnInfo,
-  ColumnMeta,
-  ExportFormat,
-  JobStatus,
-  SheetMeta,
-} from '@/lib/duckdb/types';
+import type { ColumnInfo, ColumnMeta, ExportFormat, SheetMeta } from '@/lib/duckdb/types';
 import { downloadBytes, formatCount } from '@/lib/format';
 import { getStoredKey } from '@/lib/openrouter/connection';
 
@@ -76,6 +67,7 @@ function SheetView() {
     progress: GenerateProgress | null;
   } | null>(null);
   const aiStopRef = useRef(false);
+  const aiAbortRef = useRef<AbortController | null>(null);
   const autoResumedRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -99,6 +91,12 @@ function SheetView() {
     refresh();
   }, [refresh]);
 
+  // Background storage-flush failures have no awaiting caller; show them.
+  useEffect(
+    () => subscribeEngineIssues((text) => setBanner({ kind: 'error', text })),
+    [],
+  );
+
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
     setError(null);
@@ -120,34 +118,6 @@ function SheetView() {
       downloadBytes(bytes, `${safeName}.${format}`, EXPORT_MIME[format]);
     });
 
-  const describeResult = (column: string, result: GenerateResult): string => {
-    const base = `AI column "${column}": ${result.generated} cell${
-      result.generated === 1 ? '' : 's'
-    } generated`;
-    switch (result.reason) {
-      case 'complete':
-        return `${base}.`;
-      case 'cancelled':
-        return `${base} before you stopped it. Generate again to continue.`;
-      case 'budget-exhausted':
-        return `${base}; today's free request budget is used up. Reopen this sheet after the budget resets and generation resumes on its own.`;
-      case 'too-many-failures':
-        return `${base}, then stopped after repeated request failures. ${result.notes.at(-1) ?? ''}`;
-    }
-  };
-
-  /**
-   * How a run's outcome persists in the job queue: only exhausting the daily
-   * budget (or closing the tab, which leaves the row untouched) keeps a job
-   * 'queued' for auto-resume — an explicit stop or repeated failures should
-   * wait for the user.
-   */
-  const jobStatusFor = (reason: StopReason): JobStatus => {
-    if (reason === 'complete') return 'done';
-    if (reason === 'budget-exhausted') return 'queued';
-    return 'stopped';
-  };
-
   const startGeneration = async (
     config: AIColumnConfig,
     isNew: boolean,
@@ -161,6 +131,8 @@ function SheetView() {
     }
     setDialog(null);
     aiStopRef.current = false;
+    const abort = new AbortController();
+    aiAbortRef.current = abort;
     setAiJob({ column: config.column, progress: null });
     try {
       if (isNew) await addColumn(sheetId, config.column);
@@ -185,6 +157,7 @@ function SheetView() {
         batchSize: config.batchSize,
         overwrite: config.overwrite,
         shouldStop: () => aiStopRef.current,
+        signal: abort.signal,
         onProgress: (progress) => setAiJob({ column: config.column, progress }),
       });
       await setJobStatus(sheetId, config.column, jobStatusFor(result.reason));
@@ -194,13 +167,18 @@ function SheetView() {
       });
       if (result.notes.length > 0) console.warn('AI column notes:', result.notes);
     } catch (err) {
-      // An unexpected failure shouldn't retry itself on every reopen.
-      await setJobStatus(sheetId, config.column, 'stopped').catch(() => {});
+      // An unexpected failure shouldn't retry itself on every reopen. If
+      // even parking the job fails, say so — a job wrongly left 'queued'
+      // auto-resumes (and re-fails) forever.
+      const parked = await setJobStatus(sheetId, config.column, 'stopped').then(
+        () => true,
+        () => false,
+      );
       setBanner({
         kind: 'error',
         text: `AI column "${config.column}" failed: ${
           err instanceof Error ? err.message : String(err)
-        }`,
+        }${parked ? '' : ' (The job could not be paused and will retry when this sheet reopens.)'}`,
       });
     } finally {
       setAiJob(null);
@@ -208,66 +186,38 @@ function SheetView() {
     }
   };
 
-  // Auto-resume (PRD R11d): a job still 'queued' when the sheet opens was
-  // interrupted — tab closed mid-run, or the daily budget ran out — so pick
-  // it back up without a click, as long as a key and budget are available.
+  // Auto-resume (PRD R11d): the policy lives in lib/ai/lifecycle.ts; this
+  // effect just binds it to the page's engine, key, budget, and banner.
   // biome-ignore lint/correctness/useExhaustiveDependencies: one resume pass per mount
   useEffect(() => {
     if (!sheetId || autoResumedRef.current) return;
     autoResumedRef.current = true;
-    (async () => {
-      const queued = (await getJobs(sheetId)).filter((j) => j.status === 'queued');
-      if (!queued.length) return;
-      const metaList = await getColumnMeta(sheetId);
-      const paused: string[] = [];
-      for (const job of queued) {
-        if (aiStopRef.current) break; // the user stopped a resumed run
-        const config = metaList.find(
-          (c) => c.name === job.column && c.kind === 'ai' && c.prompt && c.model,
-        );
-        if (!config?.prompt || !config.model) {
-          // The column's AI configuration is gone; nothing to resume.
-          await setJobStatus(sheetId, job.column, 'stopped');
-          continue;
+    resumeQueuedJobs(sheetId, {
+      getJobs,
+      getColumnMeta,
+      setJobStatus,
+      isLocalModel,
+      hasKey: () => getStoredKey() !== null,
+      budgetRemaining: () => remaining(getBudget()),
+      shouldStop: () => aiStopRef.current, // the user stopped a resumed run
+      run: (config) => startGeneration(config, false, true),
+    })
+      .then((paused) => {
+        if (paused.length) {
+          setBanner({
+            kind: 'info',
+            text: `Unfinished generation is paused: ${paused.join(', ')}. It resumes when you reopen this sheet.`,
+          });
         }
-        // On-device jobs always resume; OpenRouter jobs need a key and
-        // budget, and stay queued for a later reopen otherwise.
-        if (!isLocalModel(config.model)) {
-          if (!getStoredKey()) {
-            paused.push(`"${job.column}" (connect OpenRouter to resume)`);
-            continue;
-          }
-          if (remaining(getBudget()) <= 0) {
-            paused.push(`"${job.column}" (today's free request budget is used up)`);
-            continue;
-          }
-        }
-        await startGeneration(
-          {
-            column: job.column,
-            template: config.prompt,
-            model: config.model,
-            batchSize: job.batchSize,
-            overwrite: false,
-          },
-          false,
-          true,
-        );
-      }
-      if (paused.length) {
+      })
+      .catch((err) => {
         setBanner({
-          kind: 'info',
-          text: `Unfinished generation is paused: ${paused.join(', ')}. It resumes when you reopen this sheet.`,
+          kind: 'error',
+          text: `Could not resume generation: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
         });
-      }
-    })().catch((err) => {
-      setBanner({
-        kind: 'error',
-        text: `Could not resume generation: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
       });
-    });
   }, [sheetId]);
 
   if (!sheetId) {
@@ -348,7 +298,11 @@ function SheetView() {
         </div>
       </header>
       {aiJob && (
-        <div className="flex items-center justify-between gap-4 bg-signature-cream px-4 py-2 text-sm text-ink">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-between gap-4 bg-signature-cream px-4 py-2 text-sm text-ink"
+        >
           <span>
             ✨ Generating &quot;{aiJob.column}&quot;
             {aiJob.progress &&
@@ -363,7 +317,10 @@ function SheetView() {
           <button
             className="shrink-0 font-medium underline"
             onClick={() => {
+              // Stop cleanly AND abort the in-flight request, so stopping
+              // doesn't wait for a slow or hung completion to return.
               aiStopRef.current = true;
+              aiAbortRef.current?.abort();
             }}
           >
             Stop
@@ -372,6 +329,7 @@ function SheetView() {
       )}
       {banner && (
         <p
+          role={banner.kind === 'error' ? 'alert' : 'status'}
           className={`flex items-center justify-between gap-4 px-4 py-2 text-sm ${
             banner.kind === 'error'
               ? 'bg-signature-cream font-medium text-signature-coral'

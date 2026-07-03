@@ -28,19 +28,19 @@ describe('daily budget', () => {
     });
   });
 
-  it('counts attempts and computes the remainder', () => {
+  it('counts attempts and computes the remainder', async () => {
     const storage = fakeStorage();
-    recordAttempt(DAY1, storage);
-    recordAttempt(DAY1, storage);
+    await recordAttempt(DAY1, storage);
+    await recordAttempt(DAY1, storage);
     const budget = getBudget(DAY1, storage);
     expect(budget.used).toBe(2);
     expect(remaining(budget)).toBe(FREE_TIER_DAILY_LIMIT - 2);
   });
 
-  it('resets the counter on a new UTC day but keeps the limit', () => {
+  it('resets the counter on a new UTC day but keeps the limit', async () => {
     const storage = fakeStorage();
     setDailyLimit(1000, DAY1, storage);
-    recordAttempt(DAY1, storage);
+    await recordAttempt(DAY1, storage);
     const nextDay = getBudget(DAY2, storage);
     expect(nextDay.used).toBe(0);
     expect(nextDay.limit).toBe(1000);

@@ -46,6 +46,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={inter.variable}>
       <head>
         <meta httpEquiv="Content-Security-Policy" content={CSP} />
+        {/* Native form controls and scrollbars follow the page's dark mode. */}
+        <meta name="color-scheme" content="light dark" />
       </head>
       <body className="min-h-screen antialiased">
         {children}

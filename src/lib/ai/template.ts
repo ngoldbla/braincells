@@ -17,9 +17,22 @@ export function extractRefs(template: string): string[] {
   return [...seen];
 }
 
+/**
+ * Cap on how much of one cell goes into a prompt. Without it, a single
+ * multi-megabyte cell produces an oversized request the provider rejects —
+ * counted as a run failure — on every attempt.
+ */
+export const MAX_CELL_CHARS = 4000;
+
+/** Truncate an over-long cell value with an explicit marker the model sees. */
+export function truncateCell(text: string): string {
+  if (text.length <= MAX_CELL_CHARS) return text;
+  return `${text.slice(0, MAX_CELL_CHARS)} […truncated]`;
+}
+
 function cellToText(value: CellValue | undefined): string {
   if (value === null || value === undefined) return '';
-  return String(value);
+  return truncateCell(String(value));
 }
 
 /** Substitute {{column}} references with the row's values (missing → ''). */

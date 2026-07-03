@@ -610,6 +610,79 @@ try {
   fail('zero-key on-device generation', e.message);
 }
 
+// 13. Failure path: an invalid restore zip surfaces an error and leaves the
+// app (and existing sheets) intact
+try {
+  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+  await page.waitForSelector('text=100,000 rows', { timeout: 60000 });
+  const sheetsBefore = await page.evaluate(
+    () => (document.body.innerText.match(/[\d,]+ rows/g) ?? []).length,
+  );
+  const bogusZip = path.join(tmp, 'not-a-backup.zip');
+  fs.writeFileSync(bogusZip, 'this is not even a zip file');
+  await page.locator('input[type=file][accept=".zip"]').setInputFiles(bogusZip);
+  await page.waitForSelector('[role="alert"]', { timeout: 30000 });
+  ok('invalid restore zip shows an error banner instead of failing silently');
+
+  const sheetsAfter = await page.evaluate(
+    () => (document.body.innerText.match(/[\d,]+ rows/g) ?? []).length,
+  );
+  if (sheetsAfter !== sheetsBefore) {
+    throw new Error(
+      `sheet list changed by the failed restore (${sheetsBefore} → ${sheetsAfter})`,
+    );
+  }
+  await page.click('a:has-text("big")');
+  await page.waitForSelector('canvas', { timeout: 30000 });
+  ok('app stays fully usable after the failed restore');
+} catch (e) {
+  fail('invalid restore zip', e.message);
+}
+
+// 14. Failure path: a generation run whose requests all fail stops with a
+// visible failure and parks the job (no auto-resume loop)
+try {
+  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+  await page.click('button:has-text("Connect OpenRouter")');
+  await page.waitForSelector('text=Connected', { timeout: 30000 });
+
+  // Non-transient failures from the completions endpoint (a transient 5xx
+  // would be backoff-retried for minutes — correct in production, wrong in
+  // a test). Registered after the main mock, so it intercepts first.
+  const failCompletions = async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/v1/chat/completions') {
+      return route.fulfill({ status: 401, body: 'key revoked' });
+    }
+    return route.fallback();
+  };
+  await context.route('https://openrouter.ai/**', failCompletions);
+
+  await page.click('a:has-text("tiny")');
+  await page.waitForSelector('canvas', { timeout: 30000 });
+  await page.click('button:has-text("AI column")');
+  await page.fill('input[placeholder="sentiment"]', 'failcol');
+  await page.fill('textarea', 'Echo {{col_a}} while failing.');
+  await page.selectOption('select[aria-label="Model"]', 'mock/mock-model:free');
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=repeated request failures', { timeout: 120000 });
+  ok('failing generation run stops with a visible too-many-failures banner');
+
+  // The failed job must be parked 'stopped', not left 'queued': a reload
+  // must not auto-resume it into the same wall of failures.
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('canvas', { timeout: 60000 });
+  await page.waitForTimeout(3000);
+  const idle = await page.evaluate(() => document.body.innerText);
+  if (idle.includes('Generating')) {
+    throw new Error('failed job auto-resumed on reload');
+  }
+  ok('failed job stays parked on reload (no auto-resume loop)');
+  await context.unroute('https://openrouter.ai/**', failCompletions);
+} catch (e) {
+  fail('generation failure path', e.message);
+}
+
 // --- teardown & summary -----------------------------------------------------
 await browser.close();
 server.kill();
