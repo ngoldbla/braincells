@@ -362,5 +362,11 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   if (metered && remaining(getBudget()) <= 0 && processed < target) {
     return finish('budget-exhausted');
   }
+  // A run that attempted work, produced nothing, and ended on a failure is
+  // a failure — reporting it 'complete' would mark the job done and bury
+  // the errors in the notes.
+  if (consecutiveFailures > 0 && generated === 0 && processed > 0) {
+    return finish('too-many-failures');
+  }
   return finish('complete');
 }
