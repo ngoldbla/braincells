@@ -253,9 +253,12 @@ if the rewrite stalls, we still have a working product.
 ## 13. Open questions (for discussion)
 
 1. **Hard fork vs. tracking fork?** (PRD assumes hard fork.)
-2. **Hosted offering scope:** single free public instance, or "deploy your own" as the
-   primary story with a reference instance? Who bears hosting costs, and do we need
-   quotas tight enough to keep a free instance affordable?
+2. ~~**Hosted offering scope**~~ **DECIDED (2026-07-03): "deploy your own" is the
+   primary story; we also run a free public demo site.** Implications: docs and
+   Docker/one-click deploy paths are first-class deliverables; the demo site needs
+   tight per-user quotas (R5) and possibly ephemeral data retention to stay
+   affordable — since inference is BYOK, the demo's only real costs are storage and
+   compute for DuckDB jobs.
 3. **Phase 2 frontend:** Vite+React SPA (simpler) vs. Next.js (SSR, but heavier)?
 4. **Bun vs. Node** for the Phase 2 server — real gains vs. compatibility risk
    (duckdb/lance native modules)?
