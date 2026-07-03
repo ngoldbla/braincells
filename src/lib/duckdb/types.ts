@@ -7,6 +7,19 @@ export interface ColumnInfo {
   type: string;
 }
 
+/** Per-column metadata stored in the _columns catalog table. */
+export interface ColumnMeta {
+  name: string;
+  /** Grid display width in pixels, or null for the default. */
+  width: number | null;
+  /** 'ai' columns are generated from a prompt template; 'static' are plain data. */
+  kind: 'static' | 'ai';
+  /** AI columns: prompt template with {{column}} references. */
+  prompt: string | null;
+  /** AI columns: OpenRouter model id. */
+  model: string | null;
+}
+
 export interface SheetMeta {
   id: string;
   name: string;
@@ -23,10 +36,8 @@ export interface SheetInfo extends SheetMeta {
 export interface RowPage {
   /** Stable row keys, parallel to `rows`. Used to address cell updates. */
   rowIds: number[];
-  /** Row-major cell values, one array per row, ordered like `columns`. */
+  /** Row-major cell values, one array per row, ordered like the requested columns. */
   rows: CellValue[][];
-  columns: ColumnInfo[];
-  totalRows: number;
 }
 
 export type ExportFormat = 'csv' | 'xlsx' | 'parquet';

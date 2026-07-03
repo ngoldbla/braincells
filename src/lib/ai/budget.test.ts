@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import {
+  FREE_TIER_DAILY_LIMIT,
+  getBudget,
+  recordAttempt,
+  remaining,
+  setDailyLimit,
+} from './budget';
+
+function fakeStorage(): Pick<Storage, 'getItem' | 'setItem'> {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => void map.set(k, v),
+  };
+}
+
+const DAY1 = new Date('2026-07-03T10:00:00Z');
+const DAY2 = new Date('2026-07-04T00:30:00Z');
+
+describe('daily budget', () => {
+  it('starts fresh at the free-tier limit', () => {
+    const budget = getBudget(DAY1, fakeStorage());
+    expect(budget).toEqual({
+      date: '2026-07-03',
+      used: 0,
+      limit: FREE_TIER_DAILY_LIMIT,
+    });
+  });
+
+  it('counts attempts and computes the remainder', () => {
+    const storage = fakeStorage();
+    recordAttempt(DAY1, storage);
+    recordAttempt(DAY1, storage);
+    const budget = getBudget(DAY1, storage);
+    expect(budget.used).toBe(2);
+    expect(remaining(budget)).toBe(FREE_TIER_DAILY_LIMIT - 2);
+  });
+
+  it('resets the counter on a new UTC day but keeps the limit', () => {
+    const storage = fakeStorage();
+    setDailyLimit(1000, DAY1, storage);
+    recordAttempt(DAY1, storage);
+    const nextDay = getBudget(DAY2, storage);
+    expect(nextDay.used).toBe(0);
+    expect(nextDay.limit).toBe(1000);
+  });
+
+  it('survives corrupt storage', () => {
+    const storage = fakeStorage();
+    storage.setItem('braincells.openrouter.budget', '{not json');
+    expect(getBudget(DAY1, storage).used).toBe(0);
+  });
+
+  it('works without any storage at all', () => {
+    expect(remaining(getBudget(DAY1, null))).toBe(FREE_TIER_DAILY_LIMIT);
+  });
+});

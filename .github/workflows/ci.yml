@@ -34,3 +34,15 @@ jobs:
 
       - name: Build (static export)
         run: pnpm build
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Cache DuckDB Parquet extension
+        uses: actions/cache@v4
+        with:
+          path: e2e/.cache
+          key: duckdb-parquet-ext-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: End-to-end browser checks
+        run: node e2e/verify.mjs

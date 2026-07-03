@@ -20,3 +20,6 @@ test-results/
 # env (the app needs no env vars; guard against accidents anyway)
 .env
 .env.*
+
+# DuckDB-WASM runtime staged from node_modules by scripts/stage-duckdb.mjs
+public/duckdb-dist/

@@ -30,6 +30,61 @@ export interface CompletionResult {
   text: string;
 }
 
+/** HTTP failure from OpenRouter, carrying the status for 429 backoff logic. */
+export class OpenRouterRequestError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'OpenRouterRequestError';
+    this.status = status;
+  }
+}
+
+const APP_HEADERS = {
+  // Identify the app per OpenRouter's attribution convention.
+  'HTTP-Referer': 'https://github.com/ngoldbla/aisheets',
+  'X-Title': 'Brain Cells',
+};
+
+/** Run one chat completion and return the response text. */
+export async function runCompletion(
+  apiKey: string,
+  model: string,
+  opts: { system?: string; prompt: string; maxTokens?: number },
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const messages: { role: string; content: string }[] = [];
+  if (opts.system) messages.push({ role: 'system', content: opts.system });
+  messages.push({ role: 'user', content: opts.prompt });
+  const res = await fetchImpl(`${OPENROUTER_API_BASE}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      ...APP_HEADERS,
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      max_tokens: opts.maxTokens ?? 2048,
+    }),
+  });
+  if (!res.ok) {
+    throw new OpenRouterRequestError(
+      res.status,
+      `Completion failed (${res.status}): ${(await res.text()).slice(0, 300)}`,
+    );
+  }
+  const data = (await res.json()) as {
+    choices?: { message?: { content?: string } }[];
+  };
+  const text = data.choices?.[0]?.message?.content;
+  if (typeof text !== 'string' || text === '') {
+    throw new Error('Completion response contained no text');
+  }
+  return text;
+}
+
 /** Run one small hard-coded completion to prove the key works browser-direct. */
 export async function runTestCompletion(
   apiKey: string,
@@ -41,9 +96,7 @@ export async function runTestCompletion(
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
-      // Identify the app per OpenRouter's attribution convention.
-      'HTTP-Referer': 'https://github.com/ngoldbla/aisheets',
-      'X-Title': 'Brain Cells',
+      ...APP_HEADERS,
     },
     body: JSON.stringify({
       model,

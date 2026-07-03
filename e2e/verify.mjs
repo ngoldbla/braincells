@@ -1,17 +1,18 @@
 /**
- * Brain Cells Phase 0 end-to-end verification.
+ * Brain Cells end-to-end verification.
  *
  * Runs the static export (`out/`) in headless Chromium and exercises the real
  * product flows: DuckDB-WASM boot, 100k-row CSV import, grid scroll + cell
  * edit, OPFS persistence across reload, CSV/XLSX/Parquet export, backup
- * download + restore, and the OpenRouter PKCE round-trip with openrouter.ai
- * fully mocked at the network layer (the real OAuth flow needs a human).
+ * download/replace/delete-and-restore, the OpenRouter PKCE round-trip, and
+ * AI column generation with batched completions — with openrouter.ai fully
+ * mocked at the network layer (the real OAuth flow needs a human).
  *
- * The DuckDB-WASM bundles and the Parquet extension are served same-origin
- * from the local static server (via the engine's self-hosting overrides), so
- * the whole suite runs with zero external network — which also proves the
- * app's offline capability. In production those assets come from jsDelivr
- * and extensions.duckdb.org.
+ * The DuckDB-WASM bundles already ship same-origin in the build; this
+ * harness additionally stages the Parquet extension locally, so the whole
+ * suite runs with zero external network — which also proves the app's
+ * offline capability. In production only the Parquet extension loads from
+ * extensions.duckdb.org.
  *
  * Usage:  pnpm build && node e2e/verify.mjs
  */
@@ -36,19 +37,9 @@ if (!fs.existsSync(path.join(OUT, 'index.html'))) {
   process.exit(1);
 }
 
-// --- stage self-hosted DuckDB assets into the static export ----------------
-const dist = path.join(ROOT, 'node_modules', '@duckdb', 'duckdb-wasm', 'dist');
-const dbDist = path.join(OUT, 'duckdb-dist');
-fs.mkdirSync(dbDist, { recursive: true });
-for (const f of [
-  'duckdb-mvp.wasm',
-  'duckdb-eh.wasm',
-  'duckdb-browser-mvp.worker.js',
-  'duckdb-browser-eh.worker.js',
-]) {
-  fs.copyFileSync(path.join(dist, f), path.join(dbDist, f));
-}
-
+// The DuckDB-WASM bundles ship inside out/duckdb-dist — the build stages them
+// same-origin (scripts/stage-duckdb.mjs). Only the Parquet extension has to
+// be staged here: in production it loads from extensions.duckdb.org.
 const extName = 'parquet.duckdb_extension.wasm';
 const extCached = path.join(CACHE, extName);
 const extUrl = `https://extensions.duckdb.org/${DUCKDB_LIB_VERSION}/wasm_eh/${extName}`;
@@ -109,19 +100,9 @@ const context = await browser.newContext();
 const page = await context.newPage();
 page.on('pageerror', (e) => console.log('  [pageerror]', e.message.slice(0, 200)));
 
-// Point the engine at the same-origin DuckDB assets staged above.
+// The DuckDB bundles are same-origin by default; only the Parquet extension
+// repository needs redirecting to the locally staged copy (zero network).
 await page.addInitScript(() => {
-  const base = `${location.origin}/duckdb-dist`;
-  globalThis.BRAINCELLS_DUCKDB_BUNDLES = {
-    mvp: {
-      mainModule: `${base}/duckdb-mvp.wasm`,
-      mainWorker: `${base}/duckdb-browser-mvp.worker.js`,
-    },
-    eh: {
-      mainModule: `${base}/duckdb-eh.wasm`,
-      mainWorker: `${base}/duckdb-browser-eh.worker.js`,
-    },
-  };
   globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
 });
 
@@ -243,12 +224,28 @@ try {
   if (size < 10000) throw new Error(`backup zip suspiciously small: ${size}`);
   ok(`backup zip downloaded (${Math.round(size / 1024)} KB)`);
 
+  // Restoring on the browser that made the backup replaces the sheet (same
+  // id) instead of duplicating it.
   await page.locator('input[type=file][accept=".zip"]').setInputFiles(backupPath);
-  await page.waitForFunction(
-    () => (document.body.innerText.match(/100,000 rows/g) ?? []).length === 2,
-    { timeout: 180000 },
+  await page
+    .waitForSelector('button:has-text("Restoring…")', { timeout: 5000 })
+    .catch(() => {});
+  await page.waitForSelector('button:has-text("Restore backup")', { timeout: 180000 });
+  const afterRestore = await page.evaluate(
+    () => (document.body.innerText.match(/100,000 rows/g) ?? []).length,
   );
-  ok('backup restored as a second sheet with an identical row count');
+  if (afterRestore !== 1) {
+    throw new Error(`expected 1 sheet after idempotent restore, saw ${afterRestore}`);
+  }
+  ok('restore on the same browser replaces the sheet (no duplicate)');
+
+  // Disaster recovery: delete the sheet, restore it from the zip.
+  await page.click('li:has-text("100,000 rows") >> button:has-text("Delete")');
+  await page.click('button:has-text("Delete sheet")');
+  await page.waitForSelector('text=No sheets yet', { timeout: 60000 });
+  await page.locator('input[type=file][accept=".zip"]').setInputFiles(backupPath);
+  await page.waitForSelector('text=100,000 rows', { timeout: 180000 });
+  ok('deleted sheet restored from the backup zip with an identical row count');
 } catch (e) {
   fail('backup/restore', e.message);
 }
@@ -280,11 +277,11 @@ try {
 
   const importInput = page.locator('input[type=file][accept*=".csv"]');
   await importInput.setInputFiles(saved.parquet);
-  await sheetCount(3);
+  await sheetCount(2);
   ok('Parquet import round-trips with all 100k rows');
 
   await importInput.setInputFiles(saved.xlsx);
-  await sheetCount(4);
+  await sheetCount(3);
   ok('XLSX import round-trips with all 100k rows');
 
   const tsv = path.join(tmp, 'tiny.tsv');
@@ -334,12 +331,23 @@ try {
       if (route.request().headers().authorization !== 'Bearer sk-or-v1-mocked-key') {
         return route.fulfill({ status: 401, body: 'wrong key' });
       }
+      // AI-column batch prompts carry a '# Rows' JSON section; answer each
+      // row deterministically so the test can assert cell contents.
+      const req = route.request().postDataJSON();
+      const userMsg =
+        [...(req.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ?? '';
+      const rowsMatch = userMsg.match(/# Rows\n(\[.*\])\s*$/s);
+      const content = rowsMatch
+        ? JSON.stringify(
+            JSON.parse(rowsMatch[1]).map((row) => `echo:${row.col_a ?? '?'}`),
+          )
+        : 'Brain Cells is connected.';
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           model: 'mock/mock-model:free',
-          choices: [{ message: { content: 'Brain Cells is connected.' } }],
+          choices: [{ message: { content } }],
         }),
       });
     }
@@ -374,6 +382,50 @@ try {
   ok('disconnect clears the stored key');
 } catch (e) {
   fail('OpenRouter PKCE flow', e.message);
+}
+
+// 9. AI column: prompt template → batched mock completions → cells + export
+try {
+  // Reconnect (section 8 ended disconnected; openrouter.ai is still mocked).
+  await page.click('button:has-text("Connect OpenRouter")');
+  await page.waitForSelector('text=Connected', { timeout: 30000 });
+
+  await page.click('a:has-text("tiny")');
+  await page.waitForSelector('canvas', { timeout: 30000 });
+  await page.click('button:has-text("AI column")');
+  await page.fill('input[placeholder="sentiment"]', 'echo');
+  await page.fill('textarea', 'Echo the value of {{col_a}}.');
+  await page.selectOption('select[aria-label="Model"]', 'mock/mock-model:free');
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=3 cells generated', { timeout: 60000 });
+  ok('AI column generated all cells through one batched mocked request');
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    page.click('button:has-text("csv")'),
+  ]);
+  const aiCsvPath = path.join(tmp, 'ai-column.csv');
+  await download.saveAs(aiCsvPath);
+  const aiCsv = fs.readFileSync(aiCsvPath, 'utf8');
+  for (const expected of ['echo', 'echo:x', 'echo:y', 'echo:z']) {
+    if (!aiCsv.includes(expected)) {
+      throw new Error(`CSV export missing "${expected}"`);
+    }
+  }
+  ok('AI column values persisted and present in the CSV export');
+
+  // The prompt/model config survives reload via the _columns catalog.
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('canvas', { timeout: 60000 });
+  const budget = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('braincells.openrouter.budget') ?? 'null'),
+  );
+  if (!budget || budget.used < 1) {
+    throw new Error(`daily budget not recorded: ${JSON.stringify(budget)}`);
+  }
+  ok(`request budget recorded (${budget.used} used of ${budget.limit})`);
+} catch (e) {
+  fail('AI column generation', e.message);
 }
 
 // --- teardown & summary -----------------------------------------------------

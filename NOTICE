@@ -7,9 +7,9 @@ licensed under the Apache License, Version 2.0.
 
 Brain Cells reuses AI Sheets' concept and UX model (columns as prompts,
 validate-to-teach, regenerate) and adapts prompt templates and the DuckDB
-data model from that project. The original AI Sheets source is preserved,
-unmodified in spirit, under the legacy/ directory of this repository for
-reference.
+data model from that project. The original AI Sheets source was kept
+under the legacy/ directory of this repository through commit 0f44abe
+(available in git history) and remains available upstream.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
