@@ -1,6 +1,6 @@
-# Brain Cells — Product Requirements Document (Draft v0.2)
+# Brain Cells — Product Requirements Document (Draft v0.3)
 
-**Status:** Draft for discussion — v0.2 is a major pivot from v0.1 (see §14 changelog)
+**Status:** Draft for discussion (see §14 changelog)
 **Author:** N. Goldblatt (with Claude)
 **Date:** 2026-07-03
 **Inspiration/upstream:** [Hugging Face AI Sheets](https://github.com/huggingface/aisheets) (Apache 2.0)
@@ -12,9 +12,11 @@
 Brain Cells is a **free, open-source, local-first AI spreadsheet** for building,
 enriching, and transforming datasets with no code. It runs entirely in the browser,
 is hosted as a static/serverless app on **Vercel**, and performs inference through
-**free LLM APIs** (GitHub Models, Groq, Google AI Studio, OpenRouter free models,
-Cerebras, and others catalogued in community-maintained GitHub registries), plus
-optional **fully on-device models via WebGPU**.
+**OpenRouter's free models** — connected in one click via OpenRouter's OAuth PKCE
+flow, so the only credential a user ever provides is an OpenRouter key the flow
+creates for them — plus optional **fully on-device models via WebGPU** for a
+zero-key mode. Advanced users can additionally point the app at any
+OpenAI-compatible endpoint (Ollama, vLLM, FreeLLMAPI) via a settings escape hatch.
 
 Three principles define the product:
 
@@ -58,17 +60,18 @@ model. What we rewrite: essentially all runtime code, in a standard stack (§7).
 
 ## 3. Goals
 
-- **G1 — Free forever:** a user with no money and no existing accounts can build a
-  dataset. Worst case they create a free account at one provider (e.g., GitHub) or
-  run a model on-device.
+- **G1 — Free forever:** a user with no money can build a dataset. Worst case they
+  create a free OpenRouter account (one click, via OAuth) or run a model on-device.
 - **G2 — Local-first data:** datasets and indexes are stored in-browser, exportable
   at any time as standard files (CSV/XLSX/Parquet). No server persistence, ever.
 - **G3 — Zero-friction resume:** reopening the site on the same browser restores all
   sheets and settings with no login.
-- **G4 — Free-tier aggregation as a superpower:** free APIs have tight rate limits
-  (e.g., GitHub Models ~50–150 requests/day; Groq ~1,000/day). Brain Cells treats the
-  user's set of free providers as a **pool**, scheduling cell generation across them,
-  respecting each one's limits, and resuming long jobs across sessions.
+- **G4 — One key, one click:** the only credential the app asks for is an OpenRouter
+  key, obtained via a "Connect OpenRouter" OAuth (PKCE) button — no manual key
+  creation or pasting. Free-tier request budgets are tight (see R11), so the app is
+  **budget-aware**: it shows remaining daily requests, batches rows per request where
+  quality allows, resumes long jobs across sessions, and falls back to on-device
+  models when the budget runs out.
 - **G5 — Standard, Vercel-native stack:** Next.js + React + TypeScript. No niche
   frameworks (Qwik is dropped).
 - **G6 — Keep the magic:** import → describe a column in natural language →
@@ -114,39 +117,37 @@ models), and everyone's data stays on their own laptop.
   transmitted to Brain Cells infrastructure except transiently inside a proxied
   inference request (§8), never logged.
 
-**Free inference**
-- R8. **Provider registry:** a curated, machine-readable catalog of free LLM APIs —
-  provider, endpoint, models, rate limits (RPM/RPD/TPM), key-signup URL, CORS
-  support. Seeded from community GitHub lists (e.g., cheahjs/free-llm-api-resources
-  and successors); shipped with the app and refreshable at build time.
-- R9. **Guided key onboarding:** for each provider, a 2-minute walkthrough
-  ("Create a free GitHub token → paste here"), with instant key validation. Target
-  providers at launch: GitHub Models, Groq, Google AI Studio (Gemini), OpenRouter
-  (`:free` models), Cerebras, Hugging Face Inference (free tier), plus a generic
-  **OpenAI-compatible endpoint** slot (covers Ollama/vLLM/LM Studio on localhost — and
-  since the app runs in the user's browser, localhost endpoints work naturally).
-- R9b. **First-class FreeLLMAPI integration:**
-  [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) (MIT, TypeScript) is a
-  self-hosted OpenAI-compatible proxy that aggregates 18+ free providers (~161 free
-  models) behind one endpoint with rate-limit-aware routing, failover, and encrypted
-  key storage. Brain Cells treats it as a premier connection option: a "Connect
-  FreeLLMAPI" flow that detects a local instance (default `http://localhost:3001/v1`),
-  accepts its unified `freellmapi-…` key, and uses `model: "auto"` for
-  provider-agnostic routing. Users who run it get pooling/failover managed by a
-  dedicated tool; Brain Cells' own scheduler (R11) then only handles per-job
-  concurrency. Its MIT-licensed provider catalog and routing logic are also the
-  preferred seed/dependency for our registry (R8) and scheduler (R11) rather than
-  hand-rolling them.
+**Free inference (OpenRouter-only onboarding)**
+- R8. **One-click connect via OAuth PKCE:** a "Connect OpenRouter" button sends the
+  user to OpenRouter, which creates a user-controlled API key and redirects back;
+  the app exchanges the code for the key entirely client-side. No manual key
+  creation, no pasting. The key is stored in browser storage only (R7). A manual
+  paste field exists as fallback. Disconnect = delete locally + link to revoke on
+  OpenRouter.
+- R9. **Free-models-only catalog:** the model picker lists OpenRouter `:free`
+  variants (25+ models incl. DeepSeek, Llama, Qwen, Gemini-class). Paid models are
+  hidden by default; a settings toggle can reveal them for users who choose to spend
+  their own credits — but the product defaults to free-only.
 - R10. **Zero-key mode:** on-device inference via WebGPU (WebLLM and/or
   transformers.js) for small models — no key, no network, fully private. Feature-
-  detected; offered as the default when no key is configured. Also used for
-  embeddings/semantic features.
-- R11. **Rate-limit-aware scheduler:** cell generation jobs run client-side, track
-  per-provider RPM/RPD budgets, spread work across all connected providers, back off
-  on 429s, persist queue state, and resume after tab close. UI shows remaining daily
-  budget per provider.
-- R12. Per-column model selection from the union of the user's connected providers
-  + on-device models.
+  detected; the default when no key is connected, and the fallback when the daily
+  free budget is exhausted. Also used for embeddings/semantic features.
+- R11. **Budget-aware scheduler:** OpenRouter's free tier allows ~20 requests/min and
+  50 requests/day (1,000/day for accounts that have ever purchased $10 of credits;
+  failed attempts count). The client-side scheduler: (a) shows a persistent
+  remaining-budget meter; (b) **packs multiple rows into one request** where the
+  task allows (classification/extraction over N rows per call), stretching 50
+  requests to hundreds–thousands of cells; (c) throttles to the RPM cap and backs
+  off on 429s without burning budget on retries; (d) persists queue state and
+  resumes after tab close; (e) surfaces the "$10 once → 20× daily budget" unlock
+  transparently, as the user's choice.
+- R12. Per-column model selection from the `:free` catalog + on-device models.
+- R12b. **Advanced escape hatch (not part of primary onboarding):** a generic
+  OpenAI-compatible endpoint slot in settings for localhost/self-hosted gateways —
+  Ollama, vLLM, LM Studio, or [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi)
+  (a self-hosted MIT proxy aggregating 18+ free providers behind one endpoint,
+  ideal for power users who want more free throughput than OpenRouter's tier).
+  Since the app runs in the browser, localhost endpoints work naturally.
 
 **Core loop (inherited from AI Sheets)**
 - R13. AI columns from natural-language instructions; prompt templates; few-shot
@@ -162,13 +163,13 @@ models), and everyone's data stays on their own laptop.
 
 ### P1 — fast follow
 
-- R17. Web-search enrichment columns (user's free Serper/Tavily-tier key; the
-  registry treats search APIs like model APIs).
+- R17. Web-search enrichment columns (user's free Serper/Tavily-tier key, entered
+  in advanced settings).
 - R18. Push/pull datasets to Hugging Face Hub with the user's free HF token.
 - R19. Shareable *column recipes* (prompt + model config as a small JSON/YAML file
   or URL fragment — no data included) so a teacher can hand students a pipeline.
-- R20. Registry auto-refresh from the community lists (daily build or client fetch),
-  with staleness indicators on rate-limit data.
+- R20. OpenRouter free-catalog auto-refresh (their `/models` API, filtered to
+  `:free`), so new free models appear without an app release.
 
 ### P2 — later
 
@@ -192,8 +193,8 @@ models), and everyone's data stays on their own laptop.
 └──────────────┬────────────────────────────────────────────┬───────────────────────┘
                │ direct HTTPS (CORS-friendly providers)     │ only for non-CORS providers
                ▼                                            ▼
-   Free LLM APIs (GitHub Models, Groq,          Vercel Edge Function: stateless
-   Gemini, OpenRouter, Cerebras, HF, …)         pass-through proxy — no storage, no logs
+   OpenRouter API (:free models;               Vercel Edge Function: stateless
+   OAuth PKCE + chat completions)               pass-through proxy — only if ever needed
 ```
 
 - **Framework:** Next.js (App Router) on Vercel — the most standard choice, first-class
@@ -222,8 +223,9 @@ models), and everyone's data stays on their own laptop.
   including cell content or keys.
 - **The honest caveats, documented plainly:** (a) browser storage can be evicted or
   cleared — hence R5's backup prompts; (b) "free tier" providers may train on or
-  retain inputs per their ToS — the registry surfaces each provider's data policy so
-  users can choose eyes-open; on-device mode is the escape hatch.
+  retain inputs per their ToS — OpenRouter's model pages state each underlying
+  provider's data policy, and the app surfaces it so users choose eyes-open;
+  on-device mode is the escape hatch.
 
 ## 9. Data durability & portability
 
@@ -243,7 +245,7 @@ because we never have it.*
 | Phase | Scope | Exit criteria |
 |---|---|---|
 | **0. Skeleton** (2 wks) | Next.js app on Vercel; DuckDB-WASM + OPFS; grid spike; CSV import/export | Import a 100k-row CSV, browse smoothly, export, survive a browser restart |
-| **1. Free inference MVP** (3–4 wks) | Provider registry + adapters (GitHub Models, Groq, Gemini, OpenRouter, generic OpenAI-compatible); guided key onboarding; AI columns with prompt loop; basic scheduler | A keyless new user connects a free provider and generates a 500-cell column within rate limits, resuming after tab close |
+| **1. Free inference MVP** (3–4 wks) | "Connect OpenRouter" PKCE flow; `:free` model catalog; AI columns with prompt loop; budget-aware scheduler with row batching | A new user connects OpenRouter in one click and generates a 500-cell column within the free budget (via batching), resuming after tab close |
 | **2. Zero-key + polish** (3–4 wks) | WebLLM/transformers.js on-device mode; multi-provider scheduling; backup/restore; durability UX; docs | Full loop works with **no API key at all** on a WebGPU laptop; public demo launch |
 | **3. Fast follows** | R17–R20 (web search, HF Hub, recipes, registry auto-refresh) | — |
 
@@ -260,14 +262,15 @@ because we never have it.*
 
 | Risk | Mitigation |
 |---|---|
-| Free-tier limits are volatile (Groq already cut RPD ~14×) and get cut as fast as they appear | Registry-driven design: limits are data, not code; multi-provider pooling; on-device mode as the floor that can't be revoked |
-| Free-tier ToS may prohibit third-party app usage or aggressive use | Review ToS per launch provider; user brings their own key and is the API customer; document per-provider terms in the registry |
+| **Single-provider dependency:** OpenRouter changes its free tier, PKCE flow, or ToS and the primary path breaks | Limits/catalog are data, not code; on-device mode is a floor that can't be revoked; R12b escape hatch reaches any OpenAI-compatible endpoint; the v0.2 multi-provider design remains on the shelf if needed |
+| OpenRouter free budget too small for real work (50/day keyless-feeling tier) | Row batching (R11b) stretches requests 5–20×; transparent "$10 once → 1,000/day" unlock; on-device fallback |
+| Free-tier ToS may prohibit third-party app usage | User authorizes via OpenRouter's own OAuth flow designed exactly for third-party apps — this is a supported use case |
 | Browser storage eviction loses user work | §9: persist(), backup prompts, export-first UX |
-| CORS blocks browser-direct calls for some providers | Stateless Vercel proxy; prefer CORS-friendly providers in the registry |
+| CORS issues | OpenRouter supports browser-direct calls (their PKCE flow exists for client-side apps); stateless Vercel proxy kept as contingency |
 | WebGPU/on-device unavailable on low-end hardware | Feature-detect; free-key path remains; small CPU models via transformers.js as last resort |
 | DuckDB-WASM limits (memory ceiling, OPFS quirks) vs. server DuckDB | Spike in Phase 0 with 1M-row datasets; document practical size limits honestly |
 | Divergence from upstream means no code reuse | Accepted: we reuse UX/prompts/data model; the rewrite is the point (standard stack) |
-| Rate-limit scheduler complexity | Ship single-provider first (Phase 1), pool in Phase 2 |
+| Row-batching quality risk (N rows per request can degrade per-cell quality) | Batch size per task type, validated in Phase 1 evals; user-visible batch toggle; single-row mode always available |
 
 ## 13. Licensing & attribution
 
@@ -276,6 +279,11 @@ concept, UX model, and any ported prompt/template code), no HF branding.
 
 ## 14. Changelog
 
+- **v0.3 (2026-07-03):** Provider decision: **OpenRouter is the only key users are
+  asked for**, connected via its OAuth PKCE one-click flow; free-models-only catalog;
+  budget-aware scheduler with row batching for the 50/day free tier; multi-provider
+  registry and FreeLLMAPI demoted from flagship integration to the advanced
+  OpenAI-compatible escape hatch (R12b).
 - **v0.2 (2026-07-03):** Pivot per product direction: free-only inference via
   community-catalogued free LLM APIs + on-device WebGPU models; local-first browser
   storage (DuckDB-WASM/OPFS); no accounts/no server storage; Vercel + Next.js;
@@ -285,15 +293,11 @@ concept, UX model, and any ported prompt/template code), no HF branding.
 
 ## 15. Open questions (for discussion)
 
-1. **"Free LLM APIs built on GitHub" — scope check (updated):** direction confirmed
-   toward FreeLLMAPI (tashfeenahmed/freellmapi) as the flagship integration (R9b),
-   alongside direct connections to individual free providers for users who don't run
-   a local proxy. Note FreeLLMAPI is self-hosted (Docker/Node/desktop) — it cannot
-   run inside Brain Cells' Vercel deployment (it needs persistence and a long-lived
-   process), and hosting a shared instance would violate the no-server-keys
-   principle. It is a *companion app*, not our backend.
-2. **Is a "free key in 2 minutes" onboarding acceptable** as the primary path?
-   (Truly keyless *hosted* inference doesn't reliably exist; keyless = on-device mode.)
+1. ~~Provider scope~~ **DECIDED (2026-07-03): users are asked for an OpenRouter key
+   only**, obtained via the one-click OAuth PKCE flow (R8). FreeLLMAPI and other
+   endpoints live behind the advanced OpenAI-compatible slot (R12b).
+2. **Default batch size for row packing (R11):** how many rows per request by task
+   type, and do we let users tune it? Needs Phase 1 quality evals.
 3. **Grid choice:** Glide Data Grid vs. TanStack — decide via Phase 0 spike.
 4. **Demo-site proxy abuse:** the stateless proxy forwards user keys but still costs
    Vercel invocations; is a simple per-IP throttle acceptable?
