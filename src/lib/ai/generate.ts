@@ -1,12 +1,13 @@
 /**
  * The budget-aware AI column generator (PRD R11): fills a column by applying
- * a prompt template to each row through OpenRouter, packing rows into batched
- * requests, throttling to the free tier's requests-per-minute cap, backing
- * off on 429s, and stopping cleanly when the daily budget runs out.
+ * a prompt template to each row through a completion provider, packing rows
+ * into batched requests. OpenRouter runs are throttled to the free tier's
+ * requests-per-minute cap, back off on 429s, and stop cleanly when the daily
+ * budget runs out; on-device runs have no meter to respect.
  *
  * Resumability is structural: results are written to DuckDB per batch, and a
- * run (re)generates only cells that are still empty — so closing the tab and
- * clicking Generate again continues where the last run stopped.
+ * run (re)generates only cells that are still empty — so an interrupted run
+ * continues from where it stopped.
  */
 import {
   getRowCount,
@@ -15,7 +16,7 @@ import {
   getValidatedRowIds,
   updateColumnCells,
 } from '../duckdb/engine';
-import { OpenRouterRequestError, runCompletion } from '../openrouter/client';
+import { OpenRouterRequestError } from '../openrouter/client';
 import {
   buildBatchPrompt,
   buildSinglePrompt,
@@ -24,6 +25,7 @@ import {
   SYSTEM_PROMPT,
 } from './batch';
 import { getBudget, recordAttempt, remaining } from './budget';
+import type { CompletionProvider } from './provider';
 import { extractRefs } from './template';
 
 /** OpenRouter's free tier allows ~20 requests/minute; stay just under it. */
@@ -43,9 +45,8 @@ export interface GenerateOptions {
   column: string;
   /** Prompt template with {{column}} references. */
   template: string;
-  /** OpenRouter model id. */
-  model: string;
-  apiKey: string;
+  /** Where completions run: OpenRouter (metered) or on-device (not). */
+  provider: CompletionProvider;
   /** Rows per request (PRD R11b). 1 disables batching. */
   batchSize: number;
   /** Regenerate cells that already have values. */
@@ -60,9 +61,10 @@ export interface GenerateProgress {
   generated: number;
   /** Cells this run still intends to fill (best-known estimate). */
   target: number;
-  /** Today's request budget after the latest request. */
-  budgetUsed: number;
-  budgetLimit: number;
+  /** Today's request budget after the latest request; null for unmetered
+   * (on-device) runs. */
+  budgetUsed: number | null;
+  budgetLimit: number | null;
   /** Human-readable current activity, e.g. "waiting out a rate limit". */
   activity: string;
 }
@@ -150,8 +152,10 @@ async function collectExamples(
 }
 
 /**
- * One throttled, budget-accounted, 429-retried request. Returns the response
- * text, or null if the run should stop (budget/cancel/persistent rate limit).
+ * One request through the provider — throttled, budget-accounted, and
+ * 429-retried when the provider is metered (OpenRouter); straight through
+ * when it runs on-device. Returns the response text, or null if the run
+ * should stop (budget/cancel/persistent rate limit).
  */
 async function requestWithBudget(
   opts: GenerateOptions,
@@ -159,23 +163,21 @@ async function requestWithBudget(
   state: { lastRequestAt: number },
   report: (activity: string) => void,
 ): Promise<string | null> {
+  const metered = opts.provider.kind === 'openrouter';
   for (let attempt = 0; ; attempt++) {
     if (opts.shouldStop()) return null;
-    if (remaining(getBudget()) <= 0) return null;
-
-    const wait = state.lastRequestAt + MIN_REQUEST_INTERVAL_MS - Date.now();
-    if (wait > 0) await sleep(wait);
-    if (opts.shouldStop()) return null;
-
-    state.lastRequestAt = Date.now();
-    recordAttempt();
+    if (metered) {
+      if (remaining(getBudget()) <= 0) return null;
+      const wait = state.lastRequestAt + MIN_REQUEST_INTERVAL_MS - Date.now();
+      if (wait > 0) await sleep(wait);
+      if (opts.shouldStop()) return null;
+      state.lastRequestAt = Date.now();
+      recordAttempt();
+    }
     try {
-      return await runCompletion(opts.apiKey, opts.model, {
-        system: SYSTEM_PROMPT,
-        prompt,
-      });
+      return await opts.provider.complete({ system: SYSTEM_PROMPT, prompt });
     } catch (err) {
-      if (err instanceof OpenRouterRequestError && err.status === 429) {
+      if (metered && err instanceof OpenRouterRequestError && err.status === 429) {
         const backoff = RATE_LIMIT_BACKOFF_MS[attempt];
         if (backoff === undefined) throw err;
         report(`rate limited — waiting ${Math.round(backoff / 1000)}s`);
@@ -198,18 +200,23 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   let consecutiveFailures = 0;
   const state = { lastRequestAt: 0 };
   const batchSize = Math.max(1, Math.floor(opts.batchSize));
+  const metered = opts.provider.kind === 'openrouter';
 
   const report = (activity: string) => {
-    const budget = getBudget();
+    const budget = metered ? getBudget() : null;
     opts.onProgress({
       generated,
       target: pending.length,
-      budgetUsed: budget.used,
-      budgetLimit: budget.limit,
+      budgetUsed: budget ? budget.used : null,
+      budgetLimit: budget ? budget.limit : null,
       activity,
     });
   };
   report(pending.length ? 'starting' : 'nothing to generate');
+  if (pending.length) {
+    // On-device models pay a one-time download/compile here; surface it.
+    await opts.provider.prepare(report);
+  }
 
   const writeResults = async (rows: PendingRow[], texts: string[]) => {
     const updates = rows.map((row, i) => ({
@@ -227,7 +234,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
 
   for (let start = 0; start < pending.length; start += batchSize) {
     if (opts.shouldStop()) return { reason: 'cancelled', generated, notes, promoted };
-    if (remaining(getBudget()) <= 0) {
+    if (metered && remaining(getBudget()) <= 0) {
       return { reason: 'budget-exhausted', generated, notes, promoted };
     }
     const batch = pending.slice(start, start + batchSize);
@@ -268,7 +275,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
             }`,
           );
           for (const row of batch) {
-            if (opts.shouldStop() || remaining(getBudget()) <= 0) break;
+            if (opts.shouldStop() || (metered && remaining(getBudget()) <= 0)) break;
             const single = await requestWithBudget(
               opts,
               buildSinglePrompt(opts.template, row.values, examples),
@@ -296,7 +303,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   }
 
   if (opts.shouldStop()) return { reason: 'cancelled', generated, notes, promoted };
-  if (remaining(getBudget()) <= 0 && generated < pending.length) {
+  if (metered && remaining(getBudget()) <= 0 && generated < pending.length) {
     return { reason: 'budget-exhausted', generated, notes, promoted };
   }
   return { reason: 'complete', generated, notes, promoted };

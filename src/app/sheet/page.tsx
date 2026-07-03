@@ -13,6 +13,8 @@ import {
   generateColumn,
   type StopReason,
 } from '@/lib/ai/generate';
+import { isLocalModel } from '@/lib/ai/local';
+import { createProvider } from '@/lib/ai/provider';
 import {
   addColumn,
   appendRows,
@@ -153,7 +155,7 @@ function SheetView() {
   ) => {
     if (!sheetId) return;
     const apiKey = getStoredKey();
-    if (!apiKey) {
+    if (!apiKey && !isLocalModel(config.model)) {
       setBanner({ kind: 'error', text: 'Connect OpenRouter before generating.' });
       return;
     }
@@ -179,8 +181,7 @@ function SheetView() {
         sheetId,
         column: config.column,
         template: config.template,
-        model: config.model,
-        apiKey,
+        provider: createProvider(config.model, apiKey),
         batchSize: config.batchSize,
         overwrite: config.overwrite,
         shouldStop: () => aiStopRef.current,
@@ -217,23 +218,10 @@ function SheetView() {
     (async () => {
       const queued = (await getJobs(sheetId)).filter((j) => j.status === 'queued');
       if (!queued.length) return;
-      const columnList = queued.map((j) => `"${j.column}"`).join(', ');
-      if (!getStoredKey()) {
-        setBanner({
-          kind: 'info',
-          text: `Generation of ${columnList} is unfinished. Connect OpenRouter and reopen this sheet to resume.`,
-        });
-        return;
-      }
-      if (remaining(getBudget()) <= 0) {
-        setBanner({
-          kind: 'info',
-          text: `Generation of ${columnList} is unfinished; today's free request budget is used up. Reopen this sheet after it resets to resume.`,
-        });
-        return;
-      }
       const metaList = await getColumnMeta(sheetId);
+      const paused: string[] = [];
       for (const job of queued) {
+        if (aiStopRef.current) break; // the user stopped a resumed run
         const config = metaList.find(
           (c) => c.name === job.column && c.kind === 'ai' && c.prompt && c.model,
         );
@@ -241,6 +229,18 @@ function SheetView() {
           // The column's AI configuration is gone; nothing to resume.
           await setJobStatus(sheetId, job.column, 'stopped');
           continue;
+        }
+        // On-device jobs always resume; OpenRouter jobs need a key and
+        // budget, and stay queued for a later reopen otherwise.
+        if (!isLocalModel(config.model)) {
+          if (!getStoredKey()) {
+            paused.push(`"${job.column}" (connect OpenRouter to resume)`);
+            continue;
+          }
+          if (remaining(getBudget()) <= 0) {
+            paused.push(`"${job.column}" (today's free request budget is used up)`);
+            continue;
+          }
         }
         await startGeneration(
           {
@@ -253,9 +253,12 @@ function SheetView() {
           false,
           true,
         );
-        // The user stopped the resumed run, or it drained the budget: leave
-        // the remaining queued jobs for later rather than churning on.
-        if (aiStopRef.current || remaining(getBudget()) <= 0) break;
+      }
+      if (paused.length) {
+        setBanner({
+          kind: 'info',
+          text: `Unfinished generation is paused: ${paused.join(', ')}. It resumes when you reopen this sheet.`,
+        });
       }
     })().catch((err) => {
       setBanner({
@@ -349,10 +352,13 @@ function SheetView() {
           <span>
             ✨ Generating &quot;{aiJob.column}&quot;
             {aiJob.progress &&
-              ` — ${aiJob.progress.generated}/${aiJob.progress.target} cells (${aiJob.progress.activity}) · ${Math.max(
-                0,
-                aiJob.progress.budgetLimit - aiJob.progress.budgetUsed,
-              )} of ${aiJob.progress.budgetLimit} free requests left today`}
+              ` — ${aiJob.progress.generated}/${aiJob.progress.target} cells (${aiJob.progress.activity})` +
+                (aiJob.progress.budgetLimit === null || aiJob.progress.budgetUsed === null
+                  ? ' · running on this device'
+                  : ` · ${Math.max(
+                      0,
+                      aiJob.progress.budgetLimit - aiJob.progress.budgetUsed,
+                    )} of ${aiJob.progress.budgetLimit} free requests left today`)}
           </span>
           <button
             className="shrink-0 font-medium underline"

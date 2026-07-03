@@ -106,6 +106,27 @@ await page.addInitScript(() => {
   globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
 });
 
+// Stub the on-device engine through its injection point: no WebGPU or
+// gigabyte weight download in CI, but the full zero-key product flow runs.
+// Answers use the same deterministic echo scheme as the OpenRouter mock,
+// under a 'local:' prefix so the two paths can't be confused.
+await page.addInitScript(() => {
+  globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+    onProgress('preparing on-device model — 100%');
+    return {
+      complete: async ({ prompt }) => {
+        const rowsMatch = prompt.match(/# Rows\n(\[.*\])\s*$/s);
+        if (rowsMatch) {
+          return JSON.stringify(
+            JSON.parse(rowsMatch[1]).map((row) => `local:${row.col_a ?? '?'}`),
+          );
+        }
+        return 'local:single';
+      },
+    };
+  };
+});
+
 // 1. Home page + engine boot
 try {
   await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
@@ -535,6 +556,58 @@ try {
   ok('completed job stays done — no spurious regeneration on reload');
 } catch (e) {
   fail('job queue auto-resume', e.message);
+}
+
+// 12. Zero-key on-device generation (WebLLM path, engine stubbed)
+try {
+  // Disconnect OpenRouter: the on-device path must work with no key at all.
+  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+  await page.click('button:has-text("Disconnect")');
+  await page.waitForSelector('button:has-text("Connect OpenRouter")', {
+    timeout: 10000,
+  });
+
+  await page.click('a:has-text("tiny")');
+  await page.waitForSelector('canvas', { timeout: 30000 });
+  const promptsBefore = capturedPrompts.length;
+
+  await page.click('button:has-text("AI column")');
+  await page.waitForSelector('optgroup[label*="On this device"]', {
+    state: 'attached',
+    timeout: 10000,
+  });
+  await page.waitForSelector('text=on-device models still work', { timeout: 10000 });
+  ok('AI column dialog offers on-device models with no key connected');
+
+  await page.fill('input[placeholder="sentiment"]', 'ondevice');
+  await page.fill('textarea', 'Echo {{col_a}} locally.');
+  await page.selectOption(
+    'select[aria-label="Model"]',
+    'local/Llama-3.2-1B-Instruct-q4f16_1-MLC',
+  );
+  // Local models default to single-row requests; use a batch to exercise
+  // the batched prompt against the stubbed engine.
+  await page.selectOption('label:has-text("Rows per request") select', '20');
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=3 cells generated', { timeout: 60000 });
+  ok('on-device model generated all cells with no key');
+
+  if (capturedPrompts.length !== promptsBefore) {
+    throw new Error('on-device generation sent requests to openrouter.ai');
+  }
+  ok('no network requests left the browser during on-device generation');
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    page.click('button:has-text("csv")'),
+  ]);
+  const csv = fs.readFileSync(await download.path(), 'utf8');
+  for (const expected of ['local:x', 'local:y', 'local:z']) {
+    if (!csv.includes(expected)) throw new Error(`CSV export missing "${expected}"`);
+  }
+  ok('on-device results persisted and present in the CSV export');
+} catch (e) {
+  fail('zero-key on-device generation', e.message);
 }
 
 // --- teardown & summary -----------------------------------------------------

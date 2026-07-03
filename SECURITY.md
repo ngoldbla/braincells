@@ -27,9 +27,12 @@ key theft, and the codebase holds two invariants to prevent it:
    sanitized and reviewed against this section.
 2. **A restrictive Content Security Policy** (meta tag in
    `src/app/layout.tsx`) confines script execution to the app's own origin
-   and network access to the two endpoints the app uses: `openrouter.ai`
-   (inference, key exchange) and `extensions.duckdb.org` (DuckDB's Parquet
-   extension). Even a successful injection cannot exfiltrate to an
+   and network access to the endpoints the app uses: `openrouter.ai`
+   (inference, key exchange), `extensions.duckdb.org` (DuckDB's Parquet
+   extension), and — for on-device models — Hugging Face's CDN
+   (`huggingface.co` / `*.hf.co`, model weights) plus
+   `raw.githubusercontent.com` (mlc-ai's prebuilt WebLLM runtime
+   libraries). Even a successful injection cannot exfiltrate to an
    attacker-controlled host through `fetch`/XHR/WebSocket.
 
 Further properties worth knowing:
@@ -40,8 +43,10 @@ Further properties worth knowing:
   openrouter.ai.
 - **What leaves the machine:** only prompts sent to the model provider the
   user explicitly connected — for AI columns, that is the prompt template
-  plus the referenced cell values of the rows being generated. Nothing else
-  is transmitted anywhere.
+  plus the referenced cell values of the rows being generated (and of any
+  cells the user validated as examples). On-device models send nothing at
+  all: the one-time weight download is the only network traffic, and no
+  sheet data rides on it. Nothing else is transmitted anywhere.
 - **SQL injection:** sheet and column names are user-controlled and reach
   DuckDB SQL. They are escaped through `ident()`/`lit()`
   (`src/lib/duckdb/sql.ts`); cell values go through prepared statements.

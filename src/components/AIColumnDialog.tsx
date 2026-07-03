@@ -1,8 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getBudget, remaining } from '@/lib/ai/budget';
+import { isLocalModel, LOCAL_MODELS, localModelsAvailable } from '@/lib/ai/local';
 import { extractRefs } from '@/lib/ai/template';
 import type { ColumnInfo } from '@/lib/duckdb/types';
 import { listFreeModels, type OpenRouterModel } from '@/lib/openrouter/client';
@@ -20,8 +21,9 @@ export interface AIColumnConfig {
 }
 
 /**
- * Configure an AI column (PRD G6/R9/R12): name it, describe it in natural
- * language with {{column}} references, pick a :free model, generate.
+ * Configure an AI column (PRD G6/R9/R10/R12): name it, describe it in
+ * natural language with {{column}} references, pick a model — an OpenRouter
+ * :free model, or an on-device WebLLM model that needs no key — generate.
  */
 export function AIColumnDialog({
   columns,
@@ -36,6 +38,7 @@ export function AIColumnDialog({
   onCancel: () => void;
 }) {
   const hasKey = useMemo(() => getStoredKey() !== null, []);
+  const canUseLocal = useMemo(() => localModelsAvailable(), []);
   const [name, setName] = useState(existing?.column ?? '');
   const [template, setTemplate] = useState(existing?.template ?? '');
   const [model, setModel] = useState(existing?.model ?? '');
@@ -45,7 +48,25 @@ export function AIColumnDialog({
   const [modelError, setModelError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!hasKey) return;
+    const rememberLast = (): string | null => {
+      try {
+        return localStorage.getItem(LAST_MODEL_KEY);
+      } catch {
+        return null;
+      }
+    };
+    if (!hasKey) {
+      // Zero-key mode: only on-device models are selectable.
+      if (canUseLocal) {
+        setModel((current) => {
+          if (current && isLocalModel(current)) return current;
+          const last = rememberLast();
+          if (last && LOCAL_MODELS.some((m) => m.id === last)) return last;
+          return LOCAL_MODELS[0]?.id ?? '';
+        });
+      }
+      return;
+    }
     let stale = false;
     listFreeModels()
       .then((list) => {
@@ -53,23 +74,41 @@ export function AIColumnDialog({
         setModels(list);
         setModel((current) => {
           if (current) return current;
-          let last: string | null = null;
-          try {
-            last = localStorage.getItem(LAST_MODEL_KEY);
-          } catch {}
-          if (last && list.some((m) => m.id === last)) return last;
+          const last = rememberLast();
+          if (
+            last &&
+            (list.some((m) => m.id === last) ||
+              (canUseLocal && LOCAL_MODELS.some((m) => m.id === last)))
+          ) {
+            return last;
+          }
           return list[0]?.id ?? '';
         });
       })
       .catch((err) => {
         if (!stale) {
           setModelError(err instanceof Error ? err.message : String(err));
+          // The cloud list is unreachable; on-device models still work.
+          if (canUseLocal) {
+            setModel((current) => (current ? current : (LOCAL_MODELS[0]?.id ?? '')));
+          }
         }
       });
     return () => {
       stale = true;
     };
-  }, [hasKey]);
+  }, [hasKey, canUseLocal]);
+
+  // Small on-device models handle the JSON batch format poorly and have no
+  // request cap to stretch; default them to single-row requests.
+  const localSelected = isLocalModel(model);
+  const prevLocalRef = useRef(localSelected);
+  useEffect(() => {
+    if (prevLocalRef.current !== localSelected) {
+      prevLocalRef.current = localSelected;
+      setBatchSize(localSelected ? 1 : 10);
+    }
+  }, [localSelected]);
 
   const budget = getBudget();
   const refs = extractRefs(template);
@@ -77,19 +116,20 @@ export function AIColumnDialog({
   const unknownRefs = refs.filter((r) => !knownColumns.has(r));
   const nameTaken = !existing && knownColumns.has(name.trim()) && name.trim() !== '';
   const canSubmit =
-    hasKey &&
+    (hasKey || localSelected) &&
     name.trim() !== '' &&
     !nameTaken &&
     template.trim() !== '' &&
     model !== '' &&
     unknownRefs.length === 0;
 
-  if (!hasKey) {
+  if (!hasKey && !canUseLocal) {
     return (
       <Modal title="AI column" onClose={onCancel}>
         <p className="mt-2 text-sm text-body">
           AI columns run through OpenRouter&apos;s free models, and no key is connected
-          yet.
+          yet. (This browser has no WebGPU, so on-device models aren&apos;t available
+          either.)
         </p>
         <p className="mt-3 text-sm">
           <Link href="/" className="text-link underline active:text-link-active">
@@ -174,23 +214,48 @@ export function AIColumnDialog({
         </label>
 
         <div>
-          <span className="mb-1 block text-sm text-muted">Model (free tier)</span>
-          {modelError ? (
-            <span className="block text-sm text-signature-coral">{modelError}</span>
-          ) : (
-            <select
-              aria-label="Model"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              className="w-full rounded-sm border border-hairline bg-canvas px-3 py-2 text-sm text-ink focus:border-info-border focus:outline-none"
-            >
-              {models === null && <option value="">Loading models…</option>}
-              {models?.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name || m.id}
-                </option>
-              ))}
-            </select>
+          <span className="mb-1 block text-sm text-muted">Model</span>
+          <select
+            aria-label="Model"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            className="w-full rounded-sm border border-hairline bg-canvas px-3 py-2 text-sm text-ink focus:border-info-border focus:outline-none"
+          >
+            {hasKey && models === null && !modelError && (
+              <option value="">Loading models…</option>
+            )}
+            {canUseLocal && (
+              <optgroup label="On this device — no key, nothing leaves the browser">
+                {LOCAL_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {models && models.length > 0 && (
+              <optgroup label="OpenRouter (free tier)">
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name || m.id}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+          {modelError && (
+            <span className="mt-1 block text-sm text-signature-coral">
+              OpenRouter model list unavailable: {modelError}
+            </span>
+          )}
+          {!hasKey && canUseLocal && (
+            <span className="mt-1 block text-sm text-muted">
+              No OpenRouter key connected — on-device models still work.{' '}
+              <Link href="/" className="text-link underline active:text-link-active">
+                Connect on the home page
+              </Link>{' '}
+              for the cloud free tier.
+            </span>
           )}
         </div>
 
@@ -222,10 +287,17 @@ export function AIColumnDialog({
           </label>
         </div>
 
-        <p className="text-sm text-muted">
-          {remaining(budget)} of {budget.limit} free requests left today. Batching{' '}
-          {batchSize} rows per request stretches them further.
-        </p>
+        {localSelected ? (
+          <p className="text-sm text-muted">
+            Runs entirely on this device over WebGPU. The first use downloads the model
+            once and caches it in the browser; nothing is sent anywhere.
+          </p>
+        ) : (
+          <p className="text-sm text-muted">
+            {remaining(budget)} of {budget.limit} free requests left today. Batching{' '}
+            {batchSize} rows per request stretches them further.
+          </p>
+        )}
 
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-secondary" onClick={onCancel}>

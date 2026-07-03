@@ -15,19 +15,25 @@ export const metadata: Metadata = {
 /**
  * Content Security Policy (see SECURITY.md). The OpenRouter key lives in
  * localStorage, so XSS here means key theft — the CSP confines scripts to
- * our origin and network access to the two endpoints the app actually uses.
+ * our origin and network access to the endpoints the app actually uses:
+ * OpenRouter (completions), extensions.duckdb.org (Parquet extension), and
+ * the hosts on-device model assets download from once — Hugging Face's CDN
+ * for weights, mlc-ai's GitHub raw for the WebLLM runtime libraries.
  * Delivered as a meta tag because the static export must work on any host;
  * 'unsafe-inline' script-src is required by Next's inline RSC payload,
- * 'wasm-unsafe-eval' by DuckDB-WASM, and blob: workers by its worker boot.
- * Deployments that load DuckDB from a CDN instead (BRAINCELLS_DUCKDB_BUNDLES)
- * must extend this policy and serve it as a header.
+ * 'wasm-unsafe-eval' by DuckDB-WASM and WebLLM, and blob: workers by
+ * DuckDB's worker boot. Deployments that load DuckDB from a CDN instead
+ * (BRAINCELLS_DUCKDB_BUNDLES) must extend this policy and serve it as a
+ * header.
  */
 const CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "worker-src 'self' blob:",
-  "connect-src 'self' https://openrouter.ai https://extensions.duckdb.org",
+  "connect-src 'self' https://openrouter.ai https://extensions.duckdb.org" +
+    ' https://huggingface.co https://*.huggingface.co https://*.hf.co' +
+    ' https://raw.githubusercontent.com',
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
   "object-src 'none'",
