@@ -29,6 +29,7 @@ import {
   renameSheet,
   setColumnConfig,
   setJobStatus,
+  subscribeEngineIssues,
   upsertJob,
 } from '@/lib/duckdb/engine';
 import type {
@@ -98,6 +99,12 @@ function SheetView() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Background storage-flush failures have no awaiting caller; show them.
+  useEffect(
+    () => subscribeEngineIssues((text) => setBanner({ kind: 'error', text })),
+    [],
+  );
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);

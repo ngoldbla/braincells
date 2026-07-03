@@ -10,15 +10,17 @@ import { buildBackupZip, parseBackupZip } from '@/lib/backup';
 import {
   createSheet,
   deleteSheet,
+  type EngineMode,
   exportSheet,
   getColumnMeta,
+  getEngineMode,
   getJobs,
   getValidations,
   importBackupSheet,
   importFile,
-  isPersistent,
   listSheets,
   renameSheet,
+  subscribeEngineIssues,
 } from '@/lib/duckdb/engine';
 import type { SheetInfo } from '@/lib/duckdb/types';
 import { downloadBytes, formatBytes, formatCount } from '@/lib/format';
@@ -27,7 +29,7 @@ export default function HomePage() {
   const [sheets, setSheets] = useState<SheetInfo[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [persistent, setPersistent] = useState(true);
+  const [mode, setMode] = useState<EngineMode>('persistent');
   const [refreshToken, setRefreshToken] = useState(0);
   const [dialog, setDialog] = useState<
     | { kind: 'rename'; id: string; name: string }
@@ -39,7 +41,7 @@ export default function HomePage() {
   const refresh = useCallback(async () => {
     try {
       setSheets(await listSheets());
-      setPersistent(await isPersistent());
+      setMode(await getEngineMode());
       setRefreshToken((t) => t + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -49,6 +51,10 @@ export default function HomePage() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Asynchronous storage failures (a background flush that couldn't write)
+  // have no awaiting caller; surface them here.
+  useEffect(() => subscribeEngineIssues(setError), []);
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -130,15 +136,32 @@ export default function HomePage() {
           </div>
         </header>
 
-        {!persistent && sheets !== null && (
-          <p className="mb-6 rounded-md bg-signature-cream p-4 text-sm text-ink">
+        {mode === 'memory' && sheets !== null && (
+          <p
+            role="alert"
+            className="mb-6 rounded-md bg-signature-cream p-4 text-sm text-ink"
+          >
             This browser doesn't support persistent local storage (OPFS), so sheets will
             not survive closing the tab. Use a recent Chrome, Edge, Firefox, or Safari.
           </p>
         )}
 
+        {mode === 'locked' && sheets !== null && (
+          <p
+            role="alert"
+            className="mb-6 rounded-md bg-signature-cream p-4 text-sm font-medium text-ink"
+          >
+            Brain Cells is already open in another tab, which owns this browser's sheet
+            storage. Anything you do in this tab will NOT be saved. Close the other tab
+            and reload this one to work here.
+          </p>
+        )}
+
         {error && (
-          <p className="mb-6 rounded-md bg-signature-cream p-4 text-sm font-medium text-signature-coral">
+          <p
+            role="alert"
+            className="mb-6 rounded-md bg-signature-cream p-4 text-sm font-medium text-signature-coral"
+          >
             {error}
           </p>
         )}
