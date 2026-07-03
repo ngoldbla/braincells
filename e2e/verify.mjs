@@ -615,16 +615,23 @@ try {
 try {
   await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
   await page.waitForSelector('text=100,000 rows', { timeout: 60000 });
+  const sheetsBefore = await page.evaluate(
+    () => (document.body.innerText.match(/[\d,]+ rows/g) ?? []).length,
+  );
   const bogusZip = path.join(tmp, 'not-a-backup.zip');
   fs.writeFileSync(bogusZip, 'this is not even a zip file');
   await page.locator('input[type=file][accept=".zip"]').setInputFiles(bogusZip);
   await page.waitForSelector('[role="alert"]', { timeout: 30000 });
   ok('invalid restore zip shows an error banner instead of failing silently');
 
-  const stillThere = await page.evaluate(
-    () => (document.body.innerText.match(/100,000 rows/g) ?? []).length,
+  const sheetsAfter = await page.evaluate(
+    () => (document.body.innerText.match(/[\d,]+ rows/g) ?? []).length,
   );
-  if (stillThere !== 1) throw new Error('sheet list damaged by the failed restore');
+  if (sheetsAfter !== sheetsBefore) {
+    throw new Error(
+      `sheet list changed by the failed restore (${sheetsBefore} → ${sheetsAfter})`,
+    );
+  }
   await page.click('a:has-text("big")');
   await page.waitForSelector('canvas', { timeout: 30000 });
   ok('app stays fully usable after the failed restore');
