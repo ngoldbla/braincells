@@ -155,11 +155,23 @@ models), and everyone's data stays on their own laptop.
 - R14. Concurrent generation bounded by provider limits (R11), with progress and
   cancel.
 
-**Deployment**
-- R15. Deploys on Vercel free tier: static app + minimal stateless edge functions.
-  `vercel deploy` (or the Deploy button) with zero required env vars.
-- R16. Also runs fully static (GitHub Pages / any static host) with the caveat that
-  non-CORS providers are unavailable without the proxy (§8).
+**Deployment & cost model (hard constraint: $0)**
+- R15. **Fits Vercel Hobby (free) by design.** The entire product must operate within
+  Hobby limits (100 GB transfer, 1M edge requests, 1M function invocations/month,
+  10s function duration) with **zero paid supporting services** — no database, no
+  auth service, no KV, no queue, no monitoring SaaS. Enforced by architecture:
+  all state is client-side and inference goes browser→OpenRouter directly.
+- R15b. **Bandwidth discipline:** heavy assets stay off our transfer budget —
+  DuckDB-WASM loaded from its official CDN (jsDelivr), on-device model weights
+  (WebLLM/transformers.js) fetched by the browser from Hugging Face's CDN. Vercel
+  serves only the app shell (target < 2 MB compressed first load), immutably cached.
+- R15c. Target: **zero server functions in the request path.** OpenRouter's OAuth
+  PKCE exchange and chat completions are browser-direct (CORS-supported). A
+  stateless proxy function exists only as contingency and is not deployed by default.
+- R16. **Static-export portability:** the app must build as a pure static export so
+  the same artifact deploys to Cloudflare Pages (unlimited free bandwidth) or GitHub
+  Pages if demo traffic ever outgrows Vercel Hobby — or if Vercel's non-commercial
+  Hobby terms become a concern. Vercel is the default, not a dependency.
 
 ### P1 — fast follow
 
@@ -253,7 +265,8 @@ because we never have it.*
 
 - Time from first visit → first generated cell: **< 3 min** with a free key, < 1 min in zero-key mode.
 - 100% of inference free at point of use; $0 operator inference spend by construction.
-- Vercel hosting cost for the demo site ≈ $0 (static + edge free tier).
+- Demo-site infrastructure cost = **$0/month** (Vercel Hobby, no paid services);
+  the only optional cost is a custom domain (~$10–20/yr) — vercel.app subdomain is free.
 - 100k-row sheet interactive < 2s; grid scroll ≥ 55fps.
 - Zero server-side storage of user data — verifiable from the open-source code.
 - OSS health: ≥ 5 external contributors and ≥ 3 community-added provider adapters in 6 months.
