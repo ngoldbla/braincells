@@ -1,12 +1,14 @@
 'use client';
 
 import {
+  CompactSelection,
   DataEditor,
   type DataEditorRef,
   type EditableGridCell,
   type GridCell,
   GridCellKind,
   type GridColumn,
+  type GridSelection,
   type Item,
   type Rectangle,
 } from '@glideapps/glide-data-grid';
@@ -44,10 +46,18 @@ const VALIDATED_CELL_THEME = {
   textDark: '#0a2e0e',
 };
 
+const VALIDATED_CELL_THEME_DARK = {
+  bgCell: '#1e3a2f',
+  bgCellMedium: '#234436',
+  textDark: '#9fd8b8',
+};
+
 /**
  * Glide theme matched to the design tokens in globals.css: hairline grid
  * lines, ink headers at weight 500, and the info-border blue as the cell
- * focus ring (the system's focused-input outline color).
+ * focus ring (the system's focused-input outline color). The grid paints to
+ * <canvas>, so it can't read the CSS variables — the dark variant mirrors
+ * the dark-mode tokens by hand.
  */
 const GRID_THEME = {
   accentColor: '#458fff',
@@ -66,6 +76,34 @@ const GRID_THEME = {
   headerFontStyle: '500 13px',
   baseFontStyle: '13px',
 };
+
+const GRID_THEME_DARK = {
+  ...GRID_THEME,
+  accentLight: 'rgba(69, 143, 255, 0.2)',
+  textDark: '#c9cdd5',
+  textMedium: '#9aa0ab',
+  textLight: '#6b7280',
+  textHeader: '#e8eaf0',
+  bgCell: '#15171c',
+  bgCellMedium: '#1b1e24',
+  bgHeader: '#1b1e24',
+  bgHeaderHasFocus: '#2a2e36',
+  bgHeaderHovered: '#1b1e24',
+  borderColor: '#2e323a',
+};
+
+/** Track prefers-color-scheme so the canvas theme follows the page theme. */
+function usePrefersDark(): boolean {
+  const [dark, setDark] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-color-scheme: dark)');
+    setDark(query.matches);
+    const onChange = (e: MediaQueryListEvent) => setDark(e.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  return dark;
+}
 
 export function SheetGrid({
   sheetId,
@@ -95,8 +133,13 @@ export function SheetGrid({
   const containerRef = useRef<HTMLDivElement>(null);
   const pagesRef = useRef(new Map<number, RowPage>());
   const inFlightRef = useRef(new Set<number>());
+  const prefersDark = usePrefersDark();
   const [menu, setMenu] = useState<HeaderMenu | null>(null);
   const [cellMenu, setCellMenu] = useState<CellMenu | null>(null);
+  const [selection, setSelection] = useState<GridSelection>({
+    columns: CompactSelection.empty(),
+    rows: CompactSelection.empty(),
+  });
   // column name -> row ids the user marked as correct (validate-to-teach).
   const [validations, setValidations] = useState<Map<string, Set<number>>>(new Map());
 
@@ -248,10 +291,16 @@ export function SheetGrid({
         data: display,
         displayData: display,
         allowOverlay: true,
-        ...(validated ? { themeOverride: VALIDATED_CELL_THEME } : {}),
+        ...(validated
+          ? {
+              themeOverride: prefersDark
+                ? VALIDATED_CELL_THEME_DARK
+                : VALIDATED_CELL_THEME,
+            }
+          : {}),
       };
     },
-    [columnNames, validations],
+    [columnNames, validations, prefersDark],
   );
 
   const setLocalValidation = useCallback(
@@ -294,6 +343,9 @@ export function SheetGrid({
           // (validate-to-teach). Clearing the cell clears the validation.
           if (!aiColumns.has(column.name)) return;
           const wasValidated = validations.get(column.name)?.has(rowId) ?? false;
+          // These writes back the promise made in the notice — if they fail,
+          // the user must know the cell will NOT teach (or stop teaching)
+          // future generations, not be told the opposite.
           if (value !== null && !wasValidated) {
             setCellValidated(sheetId, column.name, rowId, true)
               .then(() => {
@@ -302,11 +354,23 @@ export function SheetGrid({
                   `Your edit in "${column.name}" was marked correct — it now teaches future generations. Right-click the cell to unmark.`,
                 );
               })
-              .catch(() => {});
+              .catch((err) =>
+                onError(
+                  `The edit was saved, but marking it as a teaching example failed — it may be regenerated later. (${
+                    err instanceof Error ? err.message : String(err)
+                  })`,
+                ),
+              );
           } else if (value === null && wasValidated) {
             setCellValidated(sheetId, column.name, rowId, false)
               .then(() => setLocalValidation(column.name, rowId, false))
-              .catch(() => {});
+              .catch((err) =>
+                onError(
+                  `Could not remove this cell's validation: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`,
+                ),
+              );
           }
         })
         .catch((err) => {
@@ -392,19 +456,69 @@ export function SheetGrid({
     [sheetId, setLocalValidation, onNotice, onError],
   );
 
+  // Keyboard path for validate-to-teach — the context menu is mouse/touch
+  // only. Ctrl/Cmd+Shift+V toggles validation on the selected AI-column cell.
+  const onGridKeyDown = useCallback(
+    (e: {
+      key: string;
+      shiftKey: boolean;
+      ctrlKey: boolean;
+      metaKey: boolean;
+      cancel: () => void;
+    }) => {
+      if (!(e.shiftKey && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) {
+        return;
+      }
+      const cell = selection.current?.cell;
+      if (!cell) return;
+      const [col, row] = cell;
+      const column = columns[col];
+      if (!column || !aiColumns.has(column.name)) return;
+      const page = pagesRef.current.get(Math.floor(row / PAGE_SIZE));
+      const rowId = page?.rowIds[row % PAGE_SIZE];
+      if (rowId === undefined) return;
+      e.cancel();
+      const validated = validations.get(column.name)?.has(rowId) ?? false;
+      const value = page?.rows[row % PAGE_SIZE]?.[col];
+      const hasValue = value !== null && value !== undefined && value !== '';
+      if (!validated && !hasValue) {
+        onNotice('Only a filled cell can be a teaching example.');
+        return;
+      }
+      toggleValidated(column.name, rowId, !validated);
+    },
+    [selection, columns, aiColumns, validations, toggleValidated, onNotice],
+  );
+
+  /**
+   * Keep the absolutely-positioned menus inside the grid container — a menu
+   * opened on the rightmost column or bottom row used to overflow off-screen.
+   */
+  const clampMenuPosition = useCallback(
+    (bounds: Rectangle, width: number, height: number) => {
+      const hostW = containerRef.current?.clientWidth ?? Number.POSITIVE_INFINITY;
+      const hostH = containerRef.current?.clientHeight ?? Number.POSITIVE_INFINITY;
+      const left = Math.max(0, Math.min(bounds.x, hostW - width - 4));
+      let top = bounds.y + bounds.height;
+      if (top + height > hostH) top = Math.max(0, bounds.y - height);
+      return { left, top };
+    },
+    [],
+  );
+
   const menuColumn = menu === null ? undefined : columns[menu.columnIndex];
 
   // The grid paints to <canvas>, so the next/font hashed family name has to
   // be resolved from a computed style rather than referenced as a CSS var.
   const theme = useMemo(
     () => ({
-      ...GRID_THEME,
+      ...(prefersDark ? GRID_THEME_DARK : GRID_THEME),
       fontFamily:
         typeof document === 'undefined'
           ? 'sans-serif'
           : getComputedStyle(document.body).fontFamily,
     }),
-    [],
+    [prefersDark],
   );
 
   return (
@@ -424,6 +538,9 @@ export function SheetGrid({
         onColumnResizeEnd={onColumnResizeEnd}
         onHeaderMenuClick={onHeaderMenuClick}
         onCellContextMenu={onCellContextMenu}
+        gridSelection={selection}
+        onGridSelectionChange={setSelection}
+        onKeyDown={onGridKeyDown}
         getCellsForSelection={true}
         smoothScrollX
         smoothScrollY
@@ -439,10 +556,7 @@ export function SheetGrid({
           />
           <div
             className="absolute z-50 w-64 rounded-md border border-hairline bg-canvas py-1 shadow-sm"
-            style={{
-              left: cellMenuState.bounds.x,
-              top: cellMenuState.bounds.y + cellMenuState.bounds.height,
-            }}
+            style={clampMenuPosition(cellMenuState.bounds, 256, 48)}
           >
             {cellMenuState.validated ? (
               <button
@@ -467,6 +581,7 @@ export function SheetGrid({
                 }
               >
                 ✓ Mark as correct example
+                <span className="float-right text-muted">⌃⇧V</span>
               </button>
             )}
           </div>
@@ -481,7 +596,7 @@ export function SheetGrid({
           />
           <div
             className="absolute z-50 w-44 rounded-md border border-hairline bg-canvas py-1 shadow-sm"
-            style={{ left: menu.bounds.x, top: menu.bounds.y + menu.bounds.height }}
+            style={clampMenuPosition(menu.bounds, 176, 110)}
           >
             <button
               className="block w-full px-4 py-1.5 text-left text-sm text-body active:bg-surface-strong"

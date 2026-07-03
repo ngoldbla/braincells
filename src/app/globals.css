@@ -56,10 +56,57 @@
     Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif;
 }
 
+/*
+ * Dark mode: the same token system with surfaces and ink flipped. Every
+ * component styles itself through the tokens, so overriding them here (and
+ * giving the canvas grid a parallel dark theme in SheetGrid) flips the app.
+ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-primary: #e8eaf0;
+    --color-primary-active: #ffffff;
+    --color-ink: #e8eaf0;
+    --color-body: #c9cdd5;
+    --color-muted: #9aa0ab;
+    --color-border-strong: #6b7280;
+    --color-on-primary: #15171c;
+
+    --color-canvas: #15171c;
+    --color-surface-soft: #1b1e24;
+    --color-surface-strong: #2a2e36;
+    --color-surface-dark: #0d0f13;
+    --color-surface-dark-elevated: #14161b;
+    --color-hairline: #2e323a;
+
+    /* Signature surfaces stay warm but drop their luminance so ink-on-them
+       and them-as-text both keep contrast. */
+    --color-signature-coral: #e0603a;
+    --color-signature-forest: #9fd8b8;
+    --color-signature-cream: #332b1e;
+    --color-signature-mint: #1e3a2f;
+
+    --color-link: #7ab3ff;
+    --color-link-active: #a9ccff;
+    --color-info: #7ab3ff;
+  }
+}
+
 body {
   background: var(--color-canvas);
   color: var(--color-body);
   font-family: var(--font-sans);
+}
+
+/*
+ * The app is entirely button/grid-driven, so keyboard users need a visible
+ * focus indicator everywhere. :focus-visible keeps it off mouse clicks.
+ */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--color-info-border);
+  outline-offset: 2px;
 }
 
 @layer components {
@@ -73,11 +120,20 @@ body {
     line-height: 1.4;
     padding: 12px 24px;
   }
+  .btn-primary:hover {
+    background: var(--color-primary-active);
+  }
   .btn-primary:active {
     background: var(--color-primary-active);
   }
   .btn-primary:disabled {
     background: var(--color-border-strong);
+  }
+  /* Destructive confirm buttons recolor the primary with the coral token;
+     keep their hover/active in the coral family instead of primary ink. */
+  .btn-primary.bg-signature-coral:hover,
+  .btn-primary.bg-signature-coral:active {
+    background: color-mix(in srgb, var(--color-signature-coral), black 15%);
   }
 
   /* White hairline-outline partner to .btn-primary. Stays white on dark
@@ -91,6 +147,9 @@ body {
     font-weight: 500;
     line-height: 1.4;
     padding: 8px 16px;
+  }
+  .btn-secondary:hover {
+    background: var(--color-surface-soft);
   }
   .btn-secondary:active {
     background: var(--color-surface-strong);
@@ -110,6 +169,9 @@ body {
     font-weight: 500;
     line-height: 1.4;
     padding: 4px 10px;
+  }
+  .btn-inline:hover {
+    background: var(--color-surface-soft);
   }
   .btn-inline:active {
     background: var(--color-surface-strong);

@@ -205,13 +205,18 @@ function SheetView() {
       });
       if (result.notes.length > 0) console.warn('AI column notes:', result.notes);
     } catch (err) {
-      // An unexpected failure shouldn't retry itself on every reopen.
-      await setJobStatus(sheetId, config.column, 'stopped').catch(() => {});
+      // An unexpected failure shouldn't retry itself on every reopen. If
+      // even parking the job fails, say so — a job wrongly left 'queued'
+      // auto-resumes (and re-fails) forever.
+      const parked = await setJobStatus(sheetId, config.column, 'stopped').then(
+        () => true,
+        () => false,
+      );
       setBanner({
         kind: 'error',
         text: `AI column "${config.column}" failed: ${
           err instanceof Error ? err.message : String(err)
-        }`,
+        }${parked ? '' : ' (The job could not be paused and will retry when this sheet reopens.)'}`,
       });
     } finally {
       setAiJob(null);
@@ -359,7 +364,11 @@ function SheetView() {
         </div>
       </header>
       {aiJob && (
-        <div className="flex items-center justify-between gap-4 bg-signature-cream px-4 py-2 text-sm text-ink">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-between gap-4 bg-signature-cream px-4 py-2 text-sm text-ink"
+        >
           <span>
             ✨ Generating &quot;{aiJob.column}&quot;
             {aiJob.progress &&
@@ -386,6 +395,7 @@ function SheetView() {
       )}
       {banner && (
         <p
+          role={banner.kind === 'error' ? 'alert' : 'status'}
           className={`flex items-center justify-between gap-4 px-4 py-2 text-sm ${
             banner.kind === 'error'
               ? 'bg-signature-cream font-medium text-signature-coral'
