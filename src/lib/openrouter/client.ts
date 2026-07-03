@@ -50,7 +50,7 @@ const APP_HEADERS = {
 export async function runCompletion(
   apiKey: string,
   model: string,
-  opts: { system?: string; prompt: string; maxTokens?: number },
+  opts: { system?: string; prompt: string; maxTokens?: number; signal?: AbortSignal },
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
   const messages: { role: string; content: string }[] = [];
@@ -68,6 +68,7 @@ export async function runCompletion(
       messages,
       max_tokens: opts.maxTokens ?? 2048,
     }),
+    signal: opts.signal,
   });
   if (!res.ok) {
     throw new OpenRouterRequestError(
@@ -110,7 +111,9 @@ export async function runTestCompletion(
     }),
   });
   if (!res.ok) {
-    throw new Error(`Completion failed (${res.status}): ${await res.text()}`);
+    throw new Error(
+      `Completion failed (${res.status}): ${(await res.text()).slice(0, 300)}`,
+    );
   }
   const data = (await res.json()) as {
     model?: string;

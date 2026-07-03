@@ -79,7 +79,9 @@ export default function HomePage() {
       const all = await listSheets();
       if (!all.length) throw new Error('Nothing to back up yet');
       const entries = [];
-      for (const sheet of all) {
+      for (const [index, sheet] of all.entries()) {
+        // Serializing a large sheet takes a while; show which one we're on.
+        setBusy(`backup ${index + 1}/${all.length}`);
         entries.push({
           id: sheet.id,
           name: sheet.name,
@@ -230,7 +232,9 @@ export default function HomePage() {
                   disabled={busy !== null}
                   onClick={handleBackup}
                 >
-                  {busy === 'backup' ? 'Preparing…' : 'Download backup'}
+                  {busy?.startsWith('backup')
+                    ? `Preparing… ${busy.slice('backup'.length).trim()}`
+                    : 'Download backup'}
                 </button>
                 <button
                   className="btn-secondary"

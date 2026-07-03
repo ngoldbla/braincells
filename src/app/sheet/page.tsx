@@ -77,6 +77,7 @@ function SheetView() {
     progress: GenerateProgress | null;
   } | null>(null);
   const aiStopRef = useRef(false);
+  const aiAbortRef = useRef<AbortController | null>(null);
   const autoResumedRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -168,6 +169,8 @@ function SheetView() {
     }
     setDialog(null);
     aiStopRef.current = false;
+    const abort = new AbortController();
+    aiAbortRef.current = abort;
     setAiJob({ column: config.column, progress: null });
     try {
       if (isNew) await addColumn(sheetId, config.column);
@@ -192,6 +195,7 @@ function SheetView() {
         batchSize: config.batchSize,
         overwrite: config.overwrite,
         shouldStop: () => aiStopRef.current,
+        signal: abort.signal,
         onProgress: (progress) => setAiJob({ column: config.column, progress }),
       });
       await setJobStatus(sheetId, config.column, jobStatusFor(result.reason));
@@ -370,7 +374,10 @@ function SheetView() {
           <button
             className="shrink-0 font-medium underline"
             onClick={() => {
+              // Stop cleanly AND abort the in-flight request, so stopping
+              // doesn't wait for a slow or hung completion to return.
               aiStopRef.current = true;
+              aiAbortRef.current?.abort();
             }}
           >
             Stop

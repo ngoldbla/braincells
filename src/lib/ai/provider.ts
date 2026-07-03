@@ -10,6 +10,10 @@ import { completeLocally, isLocalModel, prepareLocalEngine } from './local';
 export interface CompletionRequest {
   system: string;
   prompt: string;
+  /** Response token cap; scaled up for batched requests. */
+  maxTokens?: number;
+  /** Cancels the in-flight request (user Stop or per-request timeout). */
+  signal?: AbortSignal;
 }
 
 export interface CompletionProvider {
@@ -33,6 +37,12 @@ export function createProvider(model: string, apiKey: string | null): Completion
   return {
     kind: 'openrouter',
     prepare: async () => {},
-    complete: (req) => runCompletion(apiKey, model, req),
+    complete: (req) =>
+      runCompletion(apiKey, model, {
+        system: req.system,
+        prompt: req.prompt,
+        maxTokens: req.maxTokens,
+        signal: req.signal,
+      }),
   };
 }

@@ -5,7 +5,7 @@
  * hold the format.
  */
 import type { CellValue } from '../duckdb/types';
-import { extractRefs, renderTemplate } from './template';
+import { extractRefs, renderTemplate, truncateCell } from './template';
 
 /**
  * System preamble ported from Hugging Face AI Sheets' prompt templates
@@ -29,7 +29,11 @@ function exampleRowData(
   values: Record<string, CellValue | undefined>,
 ): Record<string, CellValue> {
   return Object.fromEntries(
-    refs.map((r) => [r, values[r] === undefined ? null : values[r]]),
+    refs.map((r) => {
+      const value = values[r];
+      if (value === undefined) return [r, null];
+      return [r, typeof value === 'string' ? truncateCell(value) : value];
+    }),
   );
 }
 

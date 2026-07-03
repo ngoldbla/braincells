@@ -556,9 +556,7 @@ export async function deleteSheet(sheetId: string): Promise<void> {
       await state.conn.query(`DELETE FROM _sheets WHERE id = ${lit(sheetId)}`);
       await state.conn.query(`DELETE FROM _columns WHERE sheet_id = ${lit(sheetId)}`);
       await state.conn.query(`DELETE FROM _jobs WHERE sheet_id = ${lit(sheetId)}`);
-      await state.conn.query(
-        `DELETE FROM _validations WHERE sheet_id = ${lit(sheetId)}`,
-      );
+      await state.conn.query(`DELETE FROM _validations WHERE sheet_id = ${lit(sheetId)}`);
     }),
   );
   await serialized(() => afterWriteFlush(state));
@@ -785,9 +783,7 @@ function pendingWhere(
   const clauses: string[] = [];
   if (!opts.overwrite) {
     // CAST covers non-VARCHAR columns, where a bare `= ''` comparison errors.
-    clauses.push(
-      `(${ident(column)} IS NULL OR CAST(${ident(column)} AS VARCHAR) = '')`,
-    );
+    clauses.push(`(${ident(column)} IS NULL OR CAST(${ident(column)} AS VARCHAR) = '')`);
   }
   if (opts.excludeRowIds.length) {
     const ids = opts.excludeRowIds.map((id) => Math.floor(id)).join(', ');
