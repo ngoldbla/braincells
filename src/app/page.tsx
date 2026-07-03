@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ImportDropzone } from '@/components/ImportDropzone';
+import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
 import { OpenRouterCard } from '@/components/OpenRouterCard';
 import { StorageMeter } from '@/components/StorageMeter';
 import { buildBackupZip, parseBackupZip } from '@/lib/backup';
@@ -10,6 +11,7 @@ import {
   createSheet,
   deleteSheet,
   exportSheet,
+  getColumnMeta,
   importBackupSheet,
   importFile,
   isPersistent,
@@ -25,6 +27,11 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [persistent, setPersistent] = useState(true);
   const [refreshToken, setRefreshToken] = useState(0);
+  const [dialog, setDialog] = useState<
+    | { kind: 'rename'; id: string; name: string }
+    | { kind: 'delete'; id: string; name: string }
+    | null
+  >(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
@@ -71,6 +78,7 @@ export default function HomePage() {
           parquet: await exportSheet(sheet.id, 'parquet', { includeRowKey: true }),
           createdAt: sheet.createdAt,
           updatedAt: sheet.updatedAt,
+          columns: await getColumnMeta(sheet.id),
         });
       }
       const zip = buildBackupZip(entries, new Date().toISOString());
@@ -167,26 +175,17 @@ export default function HomePage() {
                     <div className="flex shrink-0 gap-2">
                       <button
                         className="btn-inline"
-                        onClick={() => {
-                          const name = prompt('Rename sheet', sheet.name);
-                          if (name?.trim()) {
-                            run('rename', () => renameSheet(sheet.id, name.trim()));
-                          }
-                        }}
+                        onClick={() =>
+                          setDialog({ kind: 'rename', id: sheet.id, name: sheet.name })
+                        }
                       >
                         Rename
                       </button>
                       <button
                         className="btn-inline text-signature-coral"
-                        onClick={() => {
-                          if (
-                            confirm(
-                              `Delete "${sheet.name}"? This cannot be undone — consider downloading a backup first.`,
-                            )
-                          ) {
-                            run('delete', () => deleteSheet(sheet.id));
-                          }
-                        }}
+                        onClick={() =>
+                          setDialog({ kind: 'delete', id: sheet.id, name: sheet.name })
+                        }
                       >
                         Delete
                       </button>
@@ -236,6 +235,31 @@ export default function HomePage() {
           server storage — everything stays on your machine.
         </footer>
       </main>
+
+      {dialog?.kind === 'rename' && (
+        <TextPromptDialog
+          title="Rename sheet"
+          initialValue={dialog.name}
+          submitLabel="Rename"
+          onSubmit={(name) => {
+            setDialog(null);
+            run('rename', () => renameSheet(dialog.id, name));
+          }}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'delete' && (
+        <ConfirmDialog
+          title="Delete sheet"
+          message={`Delete "${dialog.name}"? This cannot be undone — consider downloading a backup first.`}
+          confirmLabel="Delete sheet"
+          onConfirm={() => {
+            setDialog(null);
+            run('delete', () => deleteSheet(dialog.id));
+          }}
+          onCancel={() => setDialog(null)}
+        />
+      )}
     </>
   );
 }

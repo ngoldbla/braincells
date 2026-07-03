@@ -12,8 +12,8 @@ import {
 } from '@glideapps/glide-data-grid';
 import '@glideapps/glide-data-grid/dist/index.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getRows, updateCell } from '@/lib/duckdb/engine';
-import type { CellValue, ColumnInfo, RowPage } from '@/lib/duckdb/types';
+import { getRows, setColumnWidth, updateCell } from '@/lib/duckdb/engine';
+import type { CellValue, ColumnInfo, ColumnMeta, RowPage } from '@/lib/duckdb/types';
 
 /** Rows fetched from DuckDB per request while scrolling. */
 const PAGE_SIZE = 500;
@@ -51,6 +51,7 @@ const GRID_THEME = {
 export function SheetGrid({
   sheetId,
   columns,
+  columnMeta,
   totalRows,
   onRenameColumn,
   onDropColumn,
@@ -59,6 +60,7 @@ export function SheetGrid({
 }: {
   sheetId: string;
   columns: ColumnInfo[];
+  columnMeta: ColumnMeta[];
   totalRows: number;
   onRenameColumn: (name: string) => void;
   onDropColumn: (name: string) => void;
@@ -80,15 +82,43 @@ export function SheetGrid({
     inFlightRef.current.clear();
   }, [sheetId, columns]);
 
+  // Widths: persisted values from _columns, overlaid with unsaved resizes.
+  const [localWidths, setLocalWidths] = useState<Map<string, number>>(new Map());
+  const savedWidths = useMemo(
+    () =>
+      new Map(
+        columnMeta
+          .filter((m) => m.width !== null)
+          .map((m) => [m.name, m.width as number]),
+      ),
+    [columnMeta],
+  );
+
   const gridColumns = useMemo<GridColumn[]>(
     () =>
       columns.map((c) => ({
         id: c.name,
         title: c.name,
-        width: 160,
+        width: localWidths.get(c.name) ?? savedWidths.get(c.name) ?? 160,
         hasMenu: true,
       })),
-    [columns],
+    [columns, localWidths, savedWidths],
+  );
+
+  const onColumnResize = useCallback((column: GridColumn, newSize: number) => {
+    if (!column.id) return;
+    const name = column.id;
+    setLocalWidths((prev) => new Map(prev).set(name, newSize));
+  }, []);
+
+  const onColumnResizeEnd = useCallback(
+    (column: GridColumn, newSize: number) => {
+      if (!column.id) return;
+      setColumnWidth(sheetId, column.id, Math.round(newSize)).catch(() => {
+        // Width persistence is cosmetic; the local state still applies.
+      });
+    },
+    [sheetId],
   );
 
   const columnNames = useMemo(() => columns.map((c) => c.name), [columns]);
@@ -233,6 +263,8 @@ export function SheetGrid({
         getCellContent={getCellContent}
         onCellEdited={onCellEdited}
         onVisibleRegionChanged={onVisibleRegionChanged}
+        onColumnResize={onColumnResize}
+        onColumnResizeEnd={onColumnResizeEnd}
         onHeaderMenuClick={onHeaderMenuClick}
         getCellsForSelection={true}
         smoothScrollX

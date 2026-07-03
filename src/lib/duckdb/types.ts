@@ -7,6 +7,19 @@ export interface ColumnInfo {
   type: string;
 }
 
+/** Per-column metadata stored in the _columns catalog table. */
+export interface ColumnMeta {
+  name: string;
+  /** Grid display width in pixels, or null for the default. */
+  width: number | null;
+  /** 'ai' columns are generated from a prompt template; 'static' are plain data. */
+  kind: 'static' | 'ai';
+  /** AI columns: prompt template with {{column}} references. */
+  prompt: string | null;
+  /** AI columns: OpenRouter model id. */
+  model: string | null;
+}
+
 export interface SheetMeta {
   id: string;
   name: string;

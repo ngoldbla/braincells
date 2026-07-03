@@ -16,6 +16,7 @@ import { defaultColumnName, ident, lit, newSheetId, ROW_KEY, sheetTable } from '
 import type {
   CellValue,
   ColumnInfo,
+  ColumnMeta,
   ExportFormat,
   RowPage,
   SheetInfo,
@@ -91,6 +92,19 @@ async function boot(): Promise<EngineState> {
       name VARCHAR NOT NULL,
       created_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
       updated_at TIMESTAMP NOT NULL DEFAULT current_timestamp
+    )
+  `);
+  // Per-column metadata that doesn't belong in the data table itself:
+  // display width, and — for AI columns — the prompt template and model.
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS _columns (
+      sheet_id VARCHAR NOT NULL,
+      name VARCHAR NOT NULL,
+      width INTEGER,
+      kind VARCHAR NOT NULL DEFAULT 'static',
+      prompt VARCHAR,
+      model VARCHAR,
+      PRIMARY KEY (sheet_id, name)
     )
   `);
   return { db, conn, persistent };
@@ -288,6 +302,7 @@ export async function deleteSheet(sheetId: string): Promise<void> {
   const state = await getState();
   await state.conn.query(`DROP TABLE IF EXISTS ${ident(sheetTable(sheetId))}`);
   await state.conn.query(`DELETE FROM _sheets WHERE id = ${lit(sheetId)}`);
+  await state.conn.query(`DELETE FROM _columns WHERE sheet_id = ${lit(sheetId)}`);
   await afterWrite(state);
 }
 
@@ -531,6 +546,10 @@ export async function renameColumn(
     `ALTER TABLE ${ident(sheetTable(sheetId))}
      RENAME COLUMN ${ident(oldName)} TO ${ident(newName)}`,
   );
+  await state.conn.query(
+    `UPDATE _columns SET name = ${lit(newName)}
+     WHERE sheet_id = ${lit(sheetId)} AND name = ${lit(oldName)}`,
+  );
   await touchSheet(state.conn, sheetId);
   await afterWrite(state);
 }
@@ -540,6 +559,78 @@ export async function dropColumn(sheetId: string, name: string): Promise<void> {
   await state.conn.query(
     `ALTER TABLE ${ident(sheetTable(sheetId))} DROP COLUMN ${ident(name)}`,
   );
+  await state.conn.query(
+    `DELETE FROM _columns WHERE sheet_id = ${lit(sheetId)} AND name = ${lit(name)}`,
+  );
+  await touchSheet(state.conn, sheetId);
+  await afterWrite(state);
+}
+
+// ---------------------------------------------------------------------------
+// Column metadata (_columns): display widths and AI column configuration
+// ---------------------------------------------------------------------------
+
+export async function getColumnMeta(sheetId: string): Promise<ColumnMeta[]> {
+  const { conn } = await getState();
+  const table = await conn.query(
+    `SELECT name, width, kind, prompt, model FROM _columns
+     WHERE sheet_id = ${lit(sheetId)}`,
+  );
+  return tableToRows(table).rows.map(([name, width, kind, prompt, model]) => ({
+    name: String(name),
+    width: width === null ? null : Number(width),
+    kind: kind === 'ai' ? 'ai' : 'static',
+    prompt: prompt === null ? null : String(prompt),
+    model: model === null ? null : String(model),
+  }));
+}
+
+async function upsertColumnMeta(
+  state: EngineState,
+  sheetId: string,
+  meta: ColumnMeta,
+): Promise<void> {
+  await state.conn.query(
+    `INSERT OR REPLACE INTO _columns (sheet_id, name, width, kind, prompt, model)
+     VALUES (${lit(sheetId)}, ${lit(meta.name)},
+             ${meta.width === null ? 'NULL' : Math.floor(meta.width)},
+             ${lit(meta.kind)},
+             ${meta.prompt === null ? 'NULL' : lit(meta.prompt)},
+             ${meta.model === null ? 'NULL' : lit(meta.model)})`,
+  );
+}
+
+/** Persist a grid column width. Cheap enough to call on resize end. */
+export async function setColumnWidth(
+  sheetId: string,
+  name: string,
+  width: number,
+): Promise<void> {
+  const state = await getState();
+  const existing = (await getColumnMeta(sheetId)).find((m) => m.name === name);
+  await upsertColumnMeta(state, sheetId, {
+    name,
+    width,
+    kind: existing?.kind ?? 'static',
+    prompt: existing?.prompt ?? null,
+    model: existing?.model ?? null,
+  });
+  await checkpoint(state.conn);
+}
+
+/** Configure (or reconfigure) a column as an AI column. */
+export async function setColumnConfig(
+  sheetId: string,
+  name: string,
+  config: { kind: 'static' | 'ai'; prompt: string | null; model: string | null },
+): Promise<void> {
+  const state = await getState();
+  const existing = (await getColumnMeta(sheetId)).find((m) => m.name === name);
+  await upsertColumnMeta(state, sheetId, {
+    name,
+    width: existing?.width ?? null,
+    ...config,
+  });
   await touchSheet(state.conn, sheetId);
   await afterWrite(state);
 }
@@ -594,6 +685,8 @@ export interface BackupSheetInput {
   /** Timestamps from the manifest (v2+), as DuckDB VARCHAR-cast strings. */
   createdAt?: string;
   updatedAt?: string;
+  /** Column metadata from the manifest (v2+): widths and AI column configs. */
+  columns?: ColumnMeta[];
 }
 
 /**
@@ -640,6 +733,10 @@ export async function importBackupSheet(input: BackupSheetInput): Promise<string
       `INSERT INTO _sheets (id, name, created_at, updated_at)
        VALUES (${lit(id)}, ${lit(input.name)}, ${createdAt}, ${updatedAt})`,
     );
+    await state.conn.query(`DELETE FROM _columns WHERE sheet_id = ${lit(id)}`);
+    for (const meta of input.columns ?? []) {
+      await upsertColumnMeta(state, id, meta);
+    }
     await afterWrite(state);
     return id;
   } finally {

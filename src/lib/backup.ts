@@ -3,11 +3,13 @@
  * sheet as Parquet plus a manifest, generated and parsed fully client-side.
  */
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import type { ColumnMeta } from './duckdb/types';
 
 /**
  * Version history:
  * - 1: manifest with id/name/file per sheet.
- * - 2: adds per-sheet createdAt/updatedAt so restores keep timestamps.
+ * - 2: adds per-sheet createdAt/updatedAt and column metadata (widths, AI
+ *      column prompts/models) so restores keep them.
  * Parsing accepts any version ≤ BACKUP_VERSION; older manifests simply lack
  * the optional fields.
  */
@@ -20,6 +22,7 @@ export interface BackupManifestSheet {
   file: string;
   createdAt?: string;
   updatedAt?: string;
+  columns?: ColumnMeta[];
 }
 
 export interface BackupManifest {
@@ -35,6 +38,7 @@ export interface BackupEntry {
   parquet: Uint8Array;
   createdAt?: string;
   updatedAt?: string;
+  columns?: ColumnMeta[];
 }
 
 /** Assemble a backup zip from per-sheet Parquet buffers. */
@@ -49,6 +53,7 @@ export function buildBackupZip(entries: BackupEntry[], createdAt: string): Uint8
       file: `sheets/${String(i).padStart(4, '0')}.parquet`,
       createdAt: e.createdAt,
       updatedAt: e.updatedAt,
+      columns: e.columns,
     })),
   };
   const files: Record<string, Uint8Array> = {
@@ -85,6 +90,7 @@ export function parseBackupZip(zip: Uint8Array): BackupEntry[] {
       parquet,
       createdAt: s.createdAt,
       updatedAt: s.updatedAt,
+      columns: s.columns,
     };
   });
 }

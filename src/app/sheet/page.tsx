@@ -4,18 +4,20 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
+import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
 import {
   addColumn,
   appendRows,
   dropColumn,
   exportSheet,
+  getColumnMeta,
   getColumns,
   getRowCount,
   getSheet,
   renameColumn,
   renameSheet,
 } from '@/lib/duckdb/engine';
-import type { ColumnInfo, ExportFormat, SheetMeta } from '@/lib/duckdb/types';
+import type { ColumnInfo, ColumnMeta, ExportFormat, SheetMeta } from '@/lib/duckdb/types';
 import { downloadBytes, formatCount } from '@/lib/format';
 
 // The grid draws to <canvas>; skip prerendering it.
@@ -34,12 +36,19 @@ function SheetView() {
   const sheetId = useSearchParams().get('id');
   const [meta, setMeta] = useState<SheetMeta | null>(null);
   const [columns, setColumns] = useState<ColumnInfo[] | null>(null);
+  const [columnMeta, setColumnMeta] = useState<ColumnMeta[]>([]);
   const [totalRows, setTotalRows] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: 'error' | 'info'; text: string } | null>(
     null,
   );
+  const [dialog, setDialog] = useState<
+    | { kind: 'rename-sheet' }
+    | { kind: 'rename-column'; name: string }
+    | { kind: 'drop-column'; name: string }
+    | null
+  >(null);
 
   const refresh = useCallback(async () => {
     if (!sheetId) return;
@@ -51,6 +60,7 @@ function SheetView() {
       }
       setMeta(sheet);
       setColumns(await getColumns(sheetId));
+      setColumnMeta(await getColumnMeta(sheetId));
       setTotalRows(await getRowCount(sheetId));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -113,10 +123,7 @@ function SheetView() {
         <button
           className="max-w-xs truncate text-base font-medium text-ink"
           title="Rename sheet"
-          onClick={() => {
-            const name = prompt('Rename sheet', meta.name);
-            if (name?.trim()) run('rename', () => renameSheet(sheetId, name.trim()));
-          }}
+          onClick={() => setDialog({ kind: 'rename-sheet' })}
         >
           {meta.name}
         </button>
@@ -176,22 +183,53 @@ function SheetView() {
         <SheetGrid
           sheetId={sheetId}
           columns={columns}
+          columnMeta={columnMeta}
           totalRows={totalRows}
           onError={(text) => setBanner({ kind: 'error', text })}
           onNotice={(text) => setBanner({ kind: 'info', text })}
-          onRenameColumn={(name) => {
-            const next = prompt(`Rename column "${name}"`, name);
-            if (next?.trim() && next.trim() !== name) {
-              run('rename-column', () => renameColumn(sheetId, name, next.trim()));
-            }
-          }}
-          onDropColumn={(name) => {
-            if (confirm(`Delete column "${name}" and all its data?`)) {
-              run('drop-column', () => dropColumn(sheetId, name));
-            }
-          }}
+          onRenameColumn={(name) => setDialog({ kind: 'rename-column', name })}
+          onDropColumn={(name) => setDialog({ kind: 'drop-column', name })}
         />
       </div>
+
+      {dialog?.kind === 'rename-sheet' && (
+        <TextPromptDialog
+          title="Rename sheet"
+          initialValue={meta.name}
+          submitLabel="Rename"
+          onSubmit={(name) => {
+            setDialog(null);
+            run('rename', () => renameSheet(sheetId, name));
+          }}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'rename-column' && (
+        <TextPromptDialog
+          title={`Rename column "${dialog.name}"`}
+          initialValue={dialog.name}
+          submitLabel="Rename"
+          onSubmit={(next) => {
+            setDialog(null);
+            if (next !== dialog.name) {
+              run('rename-column', () => renameColumn(sheetId, dialog.name, next));
+            }
+          }}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'drop-column' && (
+        <ConfirmDialog
+          title="Delete column"
+          message={`Delete column "${dialog.name}" and all its data?`}
+          confirmLabel="Delete column"
+          onConfirm={() => {
+            setDialog(null);
+            run('drop-column', () => dropColumn(sheetId, dialog.name));
+          }}
+          onCancel={() => setDialog(null)}
+        />
+      )}
     </div>
   );
 }
