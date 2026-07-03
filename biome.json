@@ -1,52 +1,38 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.2.2/schema.json",
-  "linter": {
+  "$schema": "https://biomejs.dev/schemas/2.5.2/schema.json",
+  "vcs": {
     "enabled": true,
-    "rules": {
-      "recommended": true,
-      "style": {
-        "noNonNullAssertion": "off",
-        "noParameterAssign": "off",
-        "useTemplate": "off"
-      },
-      "suspicious": {
-        "noAssignInExpressions": "off",
-        "noExplicitAny": "off",
-        "noDoubleEquals": "off",
-        "noArrayIndexKey": "off",
-        "noUnknownAtRules": "off"
-      },
-      "security": {
-        "noDangerouslySetInnerHtml": "off"
-      },
-      "correctness": {
-        "noUnusedImports": "error"
-      },
-      "complexity": {
-        "useLiteralKeys": "off"
-      },
-      "a11y": {
-        "useSemanticElements": "off",
-        "useFocusableInteractive": "off"
-      }
-    }
+    "clientKind": "git",
+    "useIgnoreFile": true
   },
   "files": {
-    "includes": ["src/**/*"]
+    "includes": ["**", "!legacy", "!out", "!.next", "!pnpm-lock.yaml"]
   },
   "formatter": {
     "enabled": true,
-    "formatWithErrors": false,
     "indentStyle": "space",
     "indentWidth": 2,
-    "lineWidth": 80,
-    "lineEnding": "lf"
+    "lineWidth": 90
   },
   "javascript": {
     "formatter": {
-      "quoteStyle": "single",
-      "semicolons": "always",
-      "jsxQuoteStyle": "double"
+      "quoteStyle": "single"
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "correctness": {
+        "noUnusedVariables": "error",
+        "noUnusedImports": "error"
+      },
+      "suspicious": {
+        "noExplicitAny": "warn"
+      },
+      "a11y": {
+        "useButtonType": "off"
+      }
     }
   }
 }

@@ -1,0 +1,564 @@
+/**
+ * Brain Cells data engine: DuckDB-WASM in a Web Worker, persisted to OPFS.
+ *
+ * The DuckDB engine itself runs inside a dedicated Web Worker (created by
+ * AsyncDuckDB from the official jsDelivr bundle, per PRD R15b), so queries
+ * never block the UI thread. This module is the typed main-thread API.
+ *
+ * The whole database lives in a single OPFS file (`opfs://brain-cells.db`);
+ * each sheet is a table plus a row in the `_sheets` catalog table. When OPFS
+ * is unavailable (e.g. private browsing on some browsers) the engine falls
+ * back to an in-memory database and reports `persistent: false`.
+ */
+import * as duckdb from '@duckdb/duckdb-wasm';
+import type { Table } from 'apache-arrow';
+import { defaultColumnName, ident, lit, newSheetId, ROW_KEY, sheetTable } from './sql';
+import type {
+  CellValue,
+  ColumnInfo,
+  ExportFormat,
+  RowPage,
+  SheetInfo,
+  SheetMeta,
+  StorageEstimate,
+} from './types';
+
+const DB_PATH = 'opfs://brain-cells.db';
+const PERSIST_REQUESTED_KEY = 'braincells.storage.persist-requested';
+
+interface EngineState {
+  db: duckdb.AsyncDuckDB;
+  conn: duckdb.AsyncDuckDBConnection;
+  persistent: boolean;
+}
+
+let statePromise: Promise<EngineState> | null = null;
+
+async function boot(): Promise<EngineState> {
+  const bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
+  if (!bundle.mainWorker) throw new Error('No DuckDB-WASM worker bundle available');
+
+  // The worker script is cross-origin (jsDelivr), so wrap it in a same-origin
+  // blob that importScripts() it — the documented duckdb-wasm CDN pattern.
+  const workerUrl = URL.createObjectURL(
+    new Blob([`importScripts("${bundle.mainWorker}");`], { type: 'text/javascript' }),
+  );
+  const worker = new Worker(workerUrl);
+  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
+  await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+  URL.revokeObjectURL(workerUrl);
+
+  let persistent = true;
+  try {
+    await db.open({ path: DB_PATH, accessMode: duckdb.DuckDBAccessMode.READ_WRITE });
+  } catch {
+    persistent = false;
+    await db.open({ path: ':memory:' });
+  }
+
+  const conn = await db.connect();
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS _sheets (
+      id VARCHAR PRIMARY KEY,
+      name VARCHAR NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
+      updated_at TIMESTAMP NOT NULL DEFAULT current_timestamp
+    )
+  `);
+  return { db, conn, persistent };
+}
+
+function getState(): Promise<EngineState> {
+  if (!statePromise) statePromise = boot();
+  return statePromise;
+}
+
+/** True once the engine opened its OPFS-backed database (vs in-memory fallback). */
+export async function isPersistent(): Promise<boolean> {
+  return (await getState()).persistent;
+}
+
+/**
+ * Ask the browser not to evict our origin's storage (PRD R5). Called on the
+ * first write; remembered so we don't re-prompt.
+ */
+async function requestPersistence(): Promise<void> {
+  try {
+    if (localStorage.getItem(PERSIST_REQUESTED_KEY)) return;
+    localStorage.setItem(PERSIST_REQUESTED_KEY, '1');
+    await navigator.storage?.persist?.();
+  } catch {
+    // Best effort only.
+  }
+}
+
+/** Flush WAL to the OPFS database file so data survives tab close. */
+async function checkpoint(conn: duckdb.AsyncDuckDBConnection): Promise<void> {
+  try {
+    await conn.query('CHECKPOINT');
+  } catch {
+    // In-memory fallback or nothing to flush.
+  }
+}
+
+async function afterWrite(state: EngineState): Promise<void> {
+  await requestPersistence();
+  await checkpoint(state.conn);
+}
+
+function normalizeValue(v: unknown): CellValue {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'string' || typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v;
+  if (typeof v === 'bigint') {
+    return v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(v)
+      : v.toString();
+  }
+  if (v instanceof Date) return v.toISOString();
+  if (v instanceof Uint8Array) return `<${v.byteLength} bytes>`;
+  return String(v);
+}
+
+function tableToRows(table: Table): { columns: string[]; rows: CellValue[][] } {
+  const columns = table.schema.fields.map((f) => f.name);
+  const rows: CellValue[][] = [];
+  for (const row of table) {
+    const obj = row.toJSON() as Record<string, unknown>;
+    rows.push(columns.map((c) => normalizeValue(obj[c])));
+  }
+  return { columns, rows };
+}
+
+async function touchSheet(
+  conn: duckdb.AsyncDuckDBConnection,
+  sheetId: string,
+): Promise<void> {
+  await conn.query(
+    `UPDATE _sheets SET updated_at = current_timestamp WHERE id = ${lit(sheetId)}`,
+  );
+}
+
+async function scalar(conn: duckdb.AsyncDuckDBConnection, sql: string): Promise<unknown> {
+  const table = await conn.query(sql);
+  const first = table.get(0);
+  if (!first) return null;
+  const key = table.schema.fields[0]?.name ?? '';
+  return (first.toJSON() as Record<string, unknown>)[key];
+}
+
+// ---------------------------------------------------------------------------
+// Sheet catalog
+// ---------------------------------------------------------------------------
+
+export async function listSheets(): Promise<SheetInfo[]> {
+  const { conn } = await getState();
+  const table = await conn.query(
+    'SELECT id, name, created_at, updated_at FROM _sheets ORDER BY updated_at DESC',
+  );
+  const { rows } = tableToRows(table);
+  const sheets: SheetInfo[] = [];
+  for (const [id, name, createdAt, updatedAt] of rows) {
+    const meta: SheetMeta = {
+      id: String(id),
+      name: String(name),
+      createdAt: String(createdAt),
+      updatedAt: String(updatedAt),
+    };
+    let rowCount = 0;
+    let sizeBytes: number | null = null;
+    try {
+      rowCount = Number(
+        await scalar(conn, `SELECT count(*) FROM ${ident(sheetTable(meta.id))}`),
+      );
+      const blocks = await scalar(
+        conn,
+        `SELECT count(DISTINCT block_id) FROM pragma_storage_info(${lit(
+          sheetTable(meta.id),
+        )}) WHERE block_id >= 0`,
+      );
+      // DuckDB's default block size is 256 KiB.
+      sizeBytes = Number(blocks) * 256 * 1024;
+    } catch {
+      // Table missing or storage info unavailable; show what we have.
+    }
+    sheets.push({ ...meta, rowCount, sizeBytes });
+  }
+  return sheets;
+}
+
+export async function getSheet(sheetId: string): Promise<SheetMeta | null> {
+  const { conn } = await getState();
+  const table = await conn.query(
+    `SELECT id, name, created_at, updated_at FROM _sheets WHERE id = ${lit(sheetId)}`,
+  );
+  const row = table.get(0);
+  if (!row) return null;
+  const obj = row.toJSON() as Record<string, unknown>;
+  return {
+    id: String(obj.id),
+    name: String(obj.name),
+    createdAt: String(normalizeValue(obj.created_at)),
+    updatedAt: String(normalizeValue(obj.updated_at)),
+  };
+}
+
+/** Create a blank sheet with a few empty columns and rows. */
+export async function createSheet(name: string): Promise<string> {
+  const state = await getState();
+  const id = newSheetId();
+  const cols = [0, 1, 2].map((i) => `${ident(defaultColumnName(i))} VARCHAR`).join(', ');
+  await state.conn.query(
+    `CREATE TABLE ${ident(sheetTable(id))} (${ident(ROW_KEY)} BIGINT, ${cols})`,
+  );
+  await state.conn.query(
+    `INSERT INTO ${ident(sheetTable(id))} (${ident(ROW_KEY)})
+     SELECT range FROM range(20)`,
+  );
+  await state.conn.query(
+    `INSERT INTO _sheets (id, name) VALUES (${lit(id)}, ${lit(name)})`,
+  );
+  await afterWrite(state);
+  return id;
+}
+
+export async function renameSheet(sheetId: string, name: string): Promise<void> {
+  const state = await getState();
+  await state.conn.query(
+    `UPDATE _sheets SET name = ${lit(name)}, updated_at = current_timestamp
+     WHERE id = ${lit(sheetId)}`,
+  );
+  await afterWrite(state);
+}
+
+export async function deleteSheet(sheetId: string): Promise<void> {
+  const state = await getState();
+  await state.conn.query(`DROP TABLE IF EXISTS ${ident(sheetTable(sheetId))}`);
+  await state.conn.query(`DELETE FROM _sheets WHERE id = ${lit(sheetId)}`);
+  await afterWrite(state);
+}
+
+// ---------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------
+
+/**
+ * Create a table from a `read_*` source query, assigning stable row keys,
+ * and register it in the catalog.
+ */
+async function createSheetFromQuery(
+  state: EngineState,
+  name: string,
+  sourceQuery: string,
+): Promise<string> {
+  const id = newSheetId();
+  await state.conn.query(
+    `CREATE TABLE ${ident(sheetTable(id))} AS
+     SELECT (row_number() OVER ()) - 1 AS ${ident(ROW_KEY)}, *
+     FROM (${sourceQuery})`,
+  );
+  await state.conn.query(
+    `INSERT INTO _sheets (id, name) VALUES (${lit(id)}, ${lit(name)})`,
+  );
+  await afterWrite(state);
+  return id;
+}
+
+function stripExtension(fileName: string): string {
+  return fileName.replace(/\.[^.]+$/, '') || fileName;
+}
+
+/**
+ * Import a CSV/TSV/XLSX/Parquet file into a new sheet, fully client-side.
+ * Returns the new sheet id.
+ */
+export async function importFile(file: File): Promise<string> {
+  const state = await getState();
+  const ext = (file.name.split('.').pop() ?? '').toLowerCase();
+  const name = stripExtension(file.name);
+  const virtualName = `import_${newSheetId()}.${ext || 'bin'}`;
+
+  if (ext === 'xlsx' || ext === 'xls') {
+    // SheetJS parses the workbook on the main thread, then DuckDB ingests the
+    // resulting CSV so type sniffing matches every other import path.
+    const XLSX = await import('xlsx');
+    const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const firstSheetName = workbook.SheetNames[0];
+    const firstSheet = firstSheetName && workbook.Sheets[firstSheetName];
+    if (!firstSheet) throw new Error('Workbook has no sheets');
+    const csv = XLSX.utils.sheet_to_csv(firstSheet);
+    const csvName = `${virtualName}.csv`;
+    await state.db.registerFileText(csvName, csv);
+    try {
+      return await createSheetFromQuery(
+        state,
+        name,
+        `SELECT * FROM read_csv(${lit(csvName)}, header = true, auto_detect = true)`,
+      );
+    } finally {
+      await state.db.dropFile(csvName);
+    }
+  }
+
+  await state.db.registerFileHandle(
+    virtualName,
+    file,
+    duckdb.DuckDBDataProtocol.BROWSER_FILEREADER,
+    true,
+  );
+  try {
+    let source: string;
+    if (ext === 'parquet' || ext === 'pq') {
+      source = `SELECT * FROM read_parquet(${lit(virtualName)})`;
+    } else if (ext === 'tsv') {
+      source = `SELECT * FROM read_csv(${lit(virtualName)}, delim = '\t', header = true, auto_detect = true)`;
+    } else {
+      // csv and anything else text-like: let DuckDB sniff dialect and types.
+      source = `SELECT * FROM read_csv(${lit(virtualName)}, header = true, auto_detect = true)`;
+    }
+    return await createSheetFromQuery(state, name, source);
+  } finally {
+    await state.db.dropFile(virtualName);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rows & cells
+// ---------------------------------------------------------------------------
+
+export async function getColumns(sheetId: string): Promise<ColumnInfo[]> {
+  const { conn } = await getState();
+  const table = await conn.query(`DESCRIBE ${ident(sheetTable(sheetId))}`);
+  const { rows } = tableToRows(table);
+  return rows
+    .map(([name, type]) => ({ name: String(name), type: String(type) }))
+    .filter((c) => c.name !== ROW_KEY);
+}
+
+export async function getRowCount(sheetId: string): Promise<number> {
+  const { conn } = await getState();
+  return Number(await scalar(conn, `SELECT count(*) FROM ${ident(sheetTable(sheetId))}`));
+}
+
+/** Fetch one page of rows ordered by the stable row key. */
+export async function getPage(
+  sheetId: string,
+  offset: number,
+  limit: number,
+): Promise<RowPage> {
+  const { conn } = await getState();
+  const columns = await getColumns(sheetId);
+  const totalRows = await getRowCount(sheetId);
+  const colList = columns.map((c) => ident(c.name)).join(', ');
+  const table = await conn.query(
+    `SELECT ${ident(ROW_KEY)}${colList ? `, ${colList}` : ''}
+     FROM ${ident(sheetTable(sheetId))}
+     ORDER BY ${ident(ROW_KEY)}
+     LIMIT ${Math.floor(limit)} OFFSET ${Math.floor(offset)}`,
+  );
+  const { rows } = tableToRows(table);
+  return {
+    rowIds: rows.map((r) => Number(r[0])),
+    rows: rows.map((r) => r.slice(1)),
+    columns,
+    totalRows,
+  };
+}
+
+/**
+ * Update a single cell. If the new value doesn't fit the column's current
+ * type, the column is promoted to VARCHAR and the update retried — a
+ * spreadsheet accepts any text in any cell.
+ */
+export async function updateCell(
+  sheetId: string,
+  rowId: number,
+  column: string,
+  value: string | null,
+): Promise<void> {
+  const state = await getState();
+  const runUpdate = async () => {
+    const stmt = await state.conn.prepare(
+      `UPDATE ${ident(sheetTable(sheetId))}
+       SET ${ident(column)} = ?
+       WHERE ${ident(ROW_KEY)} = ?`,
+    );
+    try {
+      await stmt.query(value, rowId);
+    } finally {
+      await stmt.close();
+    }
+  };
+  try {
+    await runUpdate();
+  } catch {
+    await state.conn.query(
+      `ALTER TABLE ${ident(sheetTable(sheetId))}
+       ALTER COLUMN ${ident(column)} SET DATA TYPE VARCHAR`,
+    );
+    await runUpdate();
+  }
+  await touchSheet(state.conn, sheetId);
+  await afterWrite(state);
+}
+
+/** Append `count` blank rows to the end of the sheet. */
+export async function appendRows(sheetId: string, count: number): Promise<void> {
+  const state = await getState();
+  const next = await scalar(
+    state.conn,
+    `SELECT coalesce(max(${ident(ROW_KEY)}), -1) + 1 FROM ${ident(sheetTable(sheetId))}`,
+  );
+  await state.conn.query(
+    `INSERT INTO ${ident(sheetTable(sheetId))} (${ident(ROW_KEY)})
+     SELECT range + ${Number(next)} FROM range(${Math.floor(count)})`,
+  );
+  await touchSheet(state.conn, sheetId);
+  await afterWrite(state);
+}
+
+// ---------------------------------------------------------------------------
+// Columns
+// ---------------------------------------------------------------------------
+
+export async function addColumn(sheetId: string, name?: string): Promise<string> {
+  const state = await getState();
+  const existing = new Set((await getColumns(sheetId)).map((c) => c.name));
+  let columnName = name;
+  if (!columnName) {
+    for (let i = 0; ; i++) {
+      const candidate = defaultColumnName(i);
+      if (!existing.has(candidate)) {
+        columnName = candidate;
+        break;
+      }
+    }
+  }
+  await state.conn.query(
+    `ALTER TABLE ${ident(sheetTable(sheetId))} ADD COLUMN ${ident(columnName)} VARCHAR`,
+  );
+  await touchSheet(state.conn, sheetId);
+  await afterWrite(state);
+  return columnName;
+}
+
+export async function renameColumn(
+  sheetId: string,
+  oldName: string,
+  newName: string,
+): Promise<void> {
+  const state = await getState();
+  await state.conn.query(
+    `ALTER TABLE ${ident(sheetTable(sheetId))}
+     RENAME COLUMN ${ident(oldName)} TO ${ident(newName)}`,
+  );
+  await touchSheet(state.conn, sheetId);
+  await afterWrite(state);
+}
+
+export async function dropColumn(sheetId: string, name: string): Promise<void> {
+  const state = await getState();
+  await state.conn.query(
+    `ALTER TABLE ${ident(sheetTable(sheetId))} DROP COLUMN ${ident(name)}`,
+  );
+  await touchSheet(state.conn, sheetId);
+  await afterWrite(state);
+}
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+/**
+ * Export a sheet as CSV/XLSX/Parquet bytes, generated fully client-side.
+ * When `includeRowKey` is set (used by backups), the hidden row key column
+ * is preserved so a restore is lossless.
+ */
+export async function exportSheet(
+  sheetId: string,
+  format: ExportFormat,
+  opts: { includeRowKey?: boolean } = {},
+): Promise<Uint8Array> {
+  const state = await getState();
+  const table = ident(sheetTable(sheetId));
+  const select = opts.includeRowKey
+    ? `SELECT * FROM ${table} ORDER BY ${ident(ROW_KEY)}`
+    : `SELECT * EXCLUDE (${ident(ROW_KEY)}) FROM ${table} ORDER BY ${ident(ROW_KEY)}`;
+
+  if (format === 'xlsx') {
+    const XLSX = await import('xlsx');
+    const result = await state.conn.query(select);
+    const { columns, rows } = tableToRows(result);
+    const worksheet = XLSX.utils.aoa_to_sheet([columns, ...rows]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Sheet1');
+    const out = XLSX.write(workbook, { type: 'array', bookType: 'xlsx' });
+    return new Uint8Array(out as ArrayBuffer);
+  }
+
+  const outName = `export_${newSheetId()}.${format}`;
+  const copyOptions =
+    format === 'parquet' ? '(FORMAT PARQUET)' : "(HEADER, DELIMITER ',')";
+  await state.conn.query(`COPY (${select}) TO ${lit(outName)} ${copyOptions}`);
+  try {
+    return await state.db.copyFileToBuffer(outName);
+  } finally {
+    await state.db.dropFile(outName);
+  }
+}
+
+/**
+ * Restore a sheet from backup Parquet bytes (which include the hidden row
+ * key). Returns the new sheet id.
+ */
+export async function importBackupSheet(
+  name: string,
+  parquet: Uint8Array,
+): Promise<string> {
+  const state = await getState();
+  const id = newSheetId();
+  const virtualName = `restore_${id}.parquet`;
+  await state.db.registerFileBuffer(virtualName, parquet);
+  try {
+    await state.conn.query(
+      `CREATE TABLE ${ident(sheetTable(id))} AS
+       SELECT * FROM read_parquet(${lit(virtualName)})`,
+    );
+    const cols = await state.conn.query(`DESCRIBE ${ident(sheetTable(id))}`);
+    const hasRowKey = tableToRows(cols).rows.some(([c]) => c === ROW_KEY);
+    if (!hasRowKey) {
+      // Tolerate plain Parquet files as backups too.
+      await state.conn.query(
+        `ALTER TABLE ${ident(sheetTable(id))} ADD COLUMN ${ident(ROW_KEY)} BIGINT`,
+      );
+      await state.conn.query(
+        `UPDATE ${ident(sheetTable(id))} SET ${ident(ROW_KEY)} = rowid`,
+      );
+    }
+    await state.conn.query(
+      `INSERT INTO _sheets (id, name) VALUES (${lit(id)}, ${lit(name)})`,
+    );
+    await afterWrite(state);
+    return id;
+  } finally {
+    await state.db.dropFile(virtualName);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Storage
+// ---------------------------------------------------------------------------
+
+export async function getStorageEstimate(): Promise<StorageEstimate> {
+  try {
+    const estimate = await navigator.storage.estimate();
+    const persisted = await navigator.storage.persisted();
+    return {
+      usageBytes: estimate.usage ?? null,
+      quotaBytes: estimate.quota ?? null,
+      persisted,
+    };
+  } catch {
+    return { usageBytes: null, quotaBytes: null, persisted: null };
+  }
+}

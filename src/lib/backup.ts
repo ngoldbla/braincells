@@ -1,0 +1,71 @@
+/**
+ * Full-data backup & restore (PRD R5): one zip archive containing every
+ * sheet as Parquet plus a manifest, generated and parsed fully client-side.
+ */
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+
+export const BACKUP_VERSION = 1;
+export const MANIFEST_NAME = 'manifest.json';
+
+export interface BackupManifestSheet {
+  id: string;
+  name: string;
+  file: string;
+}
+
+export interface BackupManifest {
+  app: 'brain-cells';
+  version: number;
+  createdAt: string;
+  sheets: BackupManifestSheet[];
+}
+
+export interface BackupEntry {
+  id: string;
+  name: string;
+  parquet: Uint8Array;
+}
+
+/** Assemble a backup zip from per-sheet Parquet buffers. */
+export function buildBackupZip(entries: BackupEntry[], createdAt: string): Uint8Array {
+  const manifest: BackupManifest = {
+    app: 'brain-cells',
+    version: BACKUP_VERSION,
+    createdAt,
+    sheets: entries.map((e, i) => ({
+      id: e.id,
+      name: e.name,
+      file: `sheets/${String(i).padStart(4, '0')}.parquet`,
+    })),
+  };
+  const files: Record<string, Uint8Array> = {
+    [MANIFEST_NAME]: strToU8(JSON.stringify(manifest, null, 2)),
+  };
+  entries.forEach((e, i) => {
+    const sheet = manifest.sheets[i];
+    if (sheet) files[sheet.file] = e.parquet;
+  });
+  // Parquet is already compressed; store instead of deflating.
+  return zipSync(files, { level: 0 });
+}
+
+/** Parse a backup zip back into per-sheet Parquet buffers. */
+export function parseBackupZip(zip: Uint8Array): BackupEntry[] {
+  const files = unzipSync(zip);
+  const manifestRaw = files[MANIFEST_NAME];
+  if (!manifestRaw) throw new Error('Not a Brain Cells backup: manifest.json missing');
+  const manifest = JSON.parse(strFromU8(manifestRaw)) as BackupManifest;
+  if (manifest.app !== 'brain-cells') {
+    throw new Error('Not a Brain Cells backup');
+  }
+  if (manifest.version > BACKUP_VERSION) {
+    throw new Error(
+      `Backup was created by a newer version of Brain Cells (v${manifest.version})`,
+    );
+  }
+  return manifest.sheets.map((s) => {
+    const parquet = files[s.file];
+    if (!parquet) throw new Error(`Backup is corrupt: ${s.file} missing`);
+    return { id: s.id, name: s.name, parquet };
+  });
+}

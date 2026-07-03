@@ -1,54 +1,22 @@
-# Build
-/dist
-/lib
-/lib-types
-/server
+# dependencies
+node_modules/
 
-# Development
-node_modules
-*.env
-*.local
+# next.js
+.next/
+out/
+next-env.d.ts
 
-# Cache
-.cache
-.mf
-.rollup.cache
-tsconfig.tsbuildinfo
+# testing
+coverage/
+playwright-report/
+test-results/
 
-# Logs
-logs
+# misc
 *.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-# Editor
-.vscode/*
-!.vscode/settings.json
-!.vscode/extensions.json
-!.vscode/launch.json
-!.vscode/*.code-snippets
-
-.idea
 .DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
+*.tsbuildinfo
+.idea/
 
-# Yarn
-.yarn/*
-!.yarn/releases
-
-.nx/cache
-.nx/workspace-data
-
-# DB
-.data
-data
-
-# Extra repositories
-repos
+# env (the app needs no env vars; guard against accidents anyway)
+.env
+.env.*
