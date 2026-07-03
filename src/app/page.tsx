@@ -69,6 +69,8 @@ export default function HomePage() {
           id: sheet.id,
           name: sheet.name,
           parquet: await exportSheet(sheet.id, 'parquet', { includeRowKey: true }),
+          createdAt: sheet.createdAt,
+          updatedAt: sheet.updatedAt,
         });
       }
       const zip = buildBackupZip(entries, new Date().toISOString());
@@ -80,7 +82,7 @@ export default function HomePage() {
     run('restore', async () => {
       const entries = parseBackupZip(new Uint8Array(await file.arrayBuffer()));
       for (const entry of entries) {
-        await importBackupSheet(entry.name, entry.parquet);
+        await importBackupSheet(entry);
       }
     });
 

@@ -37,6 +37,9 @@ function SheetView() {
   const [totalRows, setTotalRows] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ kind: 'error' | 'info'; text: string } | null>(
+    null,
+  );
 
   const refresh = useCallback(async () => {
     if (!sheetId) return;
@@ -152,11 +155,30 @@ function SheetView() {
           ))}
         </div>
       </header>
+      {banner && (
+        <p
+          className={`flex items-center justify-between gap-4 px-4 py-2 text-sm ${
+            banner.kind === 'error'
+              ? 'bg-signature-cream font-medium text-signature-coral'
+              : 'bg-signature-mint text-signature-forest'
+          }`}
+        >
+          <span>{banner.text}</span>
+          <button
+            className="shrink-0 font-medium underline"
+            onClick={() => setBanner(null)}
+          >
+            Dismiss
+          </button>
+        </p>
+      )}
       <div className="min-h-0 flex-1">
         <SheetGrid
           sheetId={sheetId}
           columns={columns}
           totalRows={totalRows}
+          onError={(text) => setBanner({ kind: 'error', text })}
+          onNotice={(text) => setBanner({ kind: 'info', text })}
           onRenameColumn={(name) => {
             const next = prompt(`Rename column "${name}"`, name);
             if (next?.trim() && next.trim() !== name) {

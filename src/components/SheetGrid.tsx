@@ -12,7 +12,7 @@ import {
 } from '@glideapps/glide-data-grid';
 import '@glideapps/glide-data-grid/dist/index.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getPage, updateCell } from '@/lib/duckdb/engine';
+import { getRows, updateCell } from '@/lib/duckdb/engine';
 import type { CellValue, ColumnInfo, RowPage } from '@/lib/duckdb/types';
 
 /** Rows fetched from DuckDB per request while scrolling. */
@@ -54,12 +54,18 @@ export function SheetGrid({
   totalRows,
   onRenameColumn,
   onDropColumn,
+  onError,
+  onNotice,
 }: {
   sheetId: string;
   columns: ColumnInfo[];
   totalRows: number;
   onRenameColumn: (name: string) => void;
   onDropColumn: (name: string) => void;
+  /** A cell edit failed to persist; the grid has rolled the cell back. */
+  onError: (message: string) => void;
+  /** Non-error information, e.g. a column being converted to text. */
+  onNotice: (message: string) => void;
 }) {
   const gridRef = useRef<DataEditorRef>(null);
   const pagesRef = useRef(new Map<number, RowPage>());
@@ -85,12 +91,19 @@ export function SheetGrid({
     [columns],
   );
 
+  const columnNames = useMemo(() => columns.map((c) => c.name), [columns]);
+
   const loadPage = useCallback(
     async (pageIndex: number) => {
       if (pagesRef.current.has(pageIndex) || inFlightRef.current.has(pageIndex)) return;
       inFlightRef.current.add(pageIndex);
       try {
-        const page = await getPage(sheetId, pageIndex * PAGE_SIZE, PAGE_SIZE);
+        const page = await getRows(
+          sheetId,
+          columnNames,
+          pageIndex * PAGE_SIZE,
+          PAGE_SIZE,
+        );
         pagesRef.current.set(pageIndex, page);
         if (pagesRef.current.size > MAX_CACHED_PAGES) {
           const oldest = pagesRef.current.keys().next().value;
@@ -99,7 +112,7 @@ export function SheetGrid({
         // Repaint the freshly loaded rows.
         const damage: Item[] = [];
         for (let r = 0; r < page.rows.length; r++) {
-          for (let c = 0; c < columns.length; c++) {
+          for (let c = 0; c < columnNames.length; c++) {
             damage.push([c, pageIndex * PAGE_SIZE + r]);
           }
         }
@@ -108,7 +121,7 @@ export function SheetGrid({
         inFlightRef.current.delete(pageIndex);
       }
     },
-    [sheetId, columns.length],
+    [sheetId, columnNames],
   );
 
   useEffect(() => {
@@ -119,7 +132,17 @@ export function SheetGrid({
     (range: Rectangle) => {
       const firstPage = Math.floor(range.y / PAGE_SIZE);
       const lastPage = Math.floor((range.y + range.height) / PAGE_SIZE);
-      for (let p = Math.max(0, firstPage); p <= lastPage; p++) loadPage(p);
+      for (let p = Math.max(0, firstPage); p <= lastPage; p++) {
+        // Refresh recency for cached visible pages so eviction is LRU (Map
+        // iteration order is insertion order), then fetch any misses.
+        const cached = pagesRef.current.get(p);
+        if (cached) {
+          pagesRef.current.delete(p);
+          pagesRef.current.set(p, cached);
+        } else {
+          loadPage(p);
+        }
+      }
     },
     [loadPage],
   );
@@ -144,7 +167,7 @@ export function SheetGrid({
   }, []);
 
   const onCellEdited = useCallback(
-    async (cell: Item, newValue: EditableGridCell) => {
+    (cell: Item, newValue: EditableGridCell) => {
       if (newValue.kind !== GridCellKind.Text) return;
       const [col, row] = cell;
       const pageIndex = Math.floor(row / PAGE_SIZE);
@@ -152,12 +175,30 @@ export function SheetGrid({
       const rowId = page?.rowIds[row % PAGE_SIZE];
       const column = columns[col];
       if (page === undefined || rowId === undefined || column === undefined) return;
-      const text = newValue.data;
+      const value = newValue.data === '' ? null : newValue.data;
       const cellRow = page.rows[row % PAGE_SIZE];
-      if (cellRow) cellRow[col] = text === '' ? null : text;
-      await updateCell(sheetId, rowId, column.name, text === '' ? null : text);
+      if (!cellRow) return;
+      const previous = cellRow[col];
+      cellRow[col] = value;
+      updateCell(sheetId, rowId, column.name, value)
+        .then(({ promotedColumn }) => {
+          if (promotedColumn) {
+            onNotice(
+              `Column "${promotedColumn}" was converted to text to accept this value.`,
+            );
+          }
+        })
+        .catch((err) => {
+          // The write didn't persist: roll the optimistic update back so the
+          // grid never shows a value the database doesn't have.
+          cellRow[col] = previous ?? null;
+          gridRef.current?.updateCells([{ cell }]);
+          onError(
+            `Could not save the edit: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
     },
-    [sheetId, columns],
+    [sheetId, columns, onError, onNotice],
   );
 
   const onHeaderMenuClick = useCallback((col: number, bounds: Rectangle) => {

@@ -23,10 +23,8 @@ export interface SheetInfo extends SheetMeta {
 export interface RowPage {
   /** Stable row keys, parallel to `rows`. Used to address cell updates. */
   rowIds: number[];
-  /** Row-major cell values, one array per row, ordered like `columns`. */
+  /** Row-major cell values, one array per row, ordered like the requested columns. */
   rows: CellValue[][];
-  columns: ColumnInfo[];
-  totalRows: number;
 }
 
 export type ExportFormat = 'csv' | 'xlsx' | 'parquet';

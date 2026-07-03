@@ -4,13 +4,22 @@
  */
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 
-export const BACKUP_VERSION = 1;
+/**
+ * Version history:
+ * - 1: manifest with id/name/file per sheet.
+ * - 2: adds per-sheet createdAt/updatedAt so restores keep timestamps.
+ * Parsing accepts any version ≤ BACKUP_VERSION; older manifests simply lack
+ * the optional fields.
+ */
+export const BACKUP_VERSION = 2;
 export const MANIFEST_NAME = 'manifest.json';
 
 export interface BackupManifestSheet {
   id: string;
   name: string;
   file: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface BackupManifest {
@@ -24,6 +33,8 @@ export interface BackupEntry {
   id: string;
   name: string;
   parquet: Uint8Array;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 /** Assemble a backup zip from per-sheet Parquet buffers. */
@@ -36,6 +47,8 @@ export function buildBackupZip(entries: BackupEntry[], createdAt: string): Uint8
       id: e.id,
       name: e.name,
       file: `sheets/${String(i).padStart(4, '0')}.parquet`,
+      createdAt: e.createdAt,
+      updatedAt: e.updatedAt,
     })),
   };
   const files: Record<string, Uint8Array> = {
@@ -66,6 +79,12 @@ export function parseBackupZip(zip: Uint8Array): BackupEntry[] {
   return manifest.sheets.map((s) => {
     const parquet = files[s.file];
     if (!parquet) throw new Error(`Backup is corrupt: ${s.file} missing`);
-    return { id: s.id, name: s.name, parquet };
+    return {
+      id: s.id,
+      name: s.name,
+      parquet,
+      createdAt: s.createdAt,
+      updatedAt: s.updatedAt,
+    };
   });
 }
