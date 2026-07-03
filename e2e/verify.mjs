@@ -1,17 +1,18 @@
 /**
- * Brain Cells Phase 0 end-to-end verification.
+ * Brain Cells end-to-end verification.
  *
  * Runs the static export (`out/`) in headless Chromium and exercises the real
  * product flows: DuckDB-WASM boot, 100k-row CSV import, grid scroll + cell
  * edit, OPFS persistence across reload, CSV/XLSX/Parquet export, backup
- * download + restore, and the OpenRouter PKCE round-trip with openrouter.ai
- * fully mocked at the network layer (the real OAuth flow needs a human).
+ * download/replace/delete-and-restore, the OpenRouter PKCE round-trip, and
+ * AI column generation with batched completions — with openrouter.ai fully
+ * mocked at the network layer (the real OAuth flow needs a human).
  *
- * The DuckDB-WASM bundles and the Parquet extension are served same-origin
- * from the local static server (via the engine's self-hosting overrides), so
- * the whole suite runs with zero external network — which also proves the
- * app's offline capability. In production those assets come from jsDelivr
- * and extensions.duckdb.org.
+ * The DuckDB-WASM bundles already ship same-origin in the build; this
+ * harness additionally stages the Parquet extension locally, so the whole
+ * suite runs with zero external network — which also proves the app's
+ * offline capability. In production only the Parquet extension loads from
+ * extensions.duckdb.org.
  *
  * Usage:  pnpm build && node e2e/verify.mjs
  */

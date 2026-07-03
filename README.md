@@ -1,7 +1,8 @@
 # Brain Cells
 
-A free, open-source, local-first spreadsheet for building and transforming
-datasets in the browser — with AI assistance on the roadmap.
+A free, open-source, local-first AI spreadsheet: import a dataset, describe a
+new column in natural language, and generate its cells through OpenRouter's
+free models — entirely in your browser.
 
 Brain Cells is a static web page with no backend, no accounts, and no
 server-side state. Your sheets live in your browser's own storage (DuckDB-WASM
@@ -11,45 +12,58 @@ OpenRouter — if and when you choose to connect it. Nothing you put in a sheet
 is ever sent to, or stored by, anything we operate, because there is nothing
 we operate.
 
-![Brain Cells sheet view: a 100,000-row table in an editable data grid, with column menus and CSV/XLSX/Parquet export buttons in the toolbar](docs/screenshots/sheet-grid.png)
+![Brain Cells sheet view: a 100,000-row customer-feedback table in an editable data grid, with an AI column button, column tools, and CSV/XLSX/Parquet export buttons in the toolbar](docs/screenshots/sheet-grid.png)
 
 ## What works today
 
-Phase 0 (the walking skeleton) is implemented and covered by an end-to-end
-browser test suite:
+Everything below is covered by an end-to-end browser test suite that runs on
+every PR:
 
-- **Import** CSV, TSV, XLSX, and Parquet files by drag-and-drop or file
-  picker, parsed entirely client-side (DuckDB for CSV/TSV/Parquet, SheetJS
-  for XLSX). Blank sheets can be created from scratch.
+- **AI columns**: add a column, describe it in natural language — reference
+  other columns as `{{column}}` (e.g. *"Classify the sentiment of
+  {{comment}} as positive, negative, or mixed"*) — pick one of OpenRouter's
+  `:free` models, and generate. The scheduler is budget-aware for the free
+  tier: it packs multiple rows into each request, throttles under the
+  requests-per-minute cap, backs off on 429s, shows how many of today's free
+  requests remain, and stops cleanly when they run out. Results are written
+  as they arrive, and a rerun fills only the still-empty cells — so you can
+  stop, close the tab, or run out of budget and simply continue later.
+- **Import** CSV, TSV, XLSX (every worksheet), and Parquet files by
+  drag-and-drop or file picker, parsed entirely client-side (DuckDB for
+  CSV/TSV/Parquet, SheetJS for XLSX). Blank sheets can be created from
+  scratch.
 - **Edit** in a virtualized canvas grid
   ([Glide Data Grid](docs/decisions/0001-grid.md)) that stays responsive on
-  100,000-row sheets: edit cells, add and rename and delete columns, append
-  rows.
+  100,000-row sheets: edit cells, add and rename and delete columns, resize
+  columns (widths persist), append rows.
 - **Persist** across browser restarts: the whole database is a single DuckDB
   file in OPFS. If OPFS is unavailable (some private-browsing modes), the app
   falls back to in-memory and tells you your data won't survive the tab.
 - **Export** any sheet as CSV, XLSX, or Parquet, generated in the browser —
   no upload.
 - **Back up and restore**: one click downloads a zip of every sheet as
-  Parquet plus a manifest; dropping that zip into the app on any machine
-  restores everything. A storage meter shows quota usage.
+  Parquet plus a manifest (including timestamps and AI column
+  configurations); dropping that zip into the app on any machine restores
+  everything. Restoring on the browser that made the backup replaces the
+  matching sheets instead of duplicating them. A storage meter shows quota
+  usage.
 - **Connect OpenRouter** with one click via its OAuth PKCE flow (or paste a
-  key manually). The key is created by OpenRouter, exchanged entirely in the
-  browser, and stored only in localStorage. The app lists OpenRouter's
-  `:free` models and runs a test completion to prove the connection works.
-  Disconnecting deletes the key locally.
+  key manually — it's validated on the spot). The key is created by
+  OpenRouter, exchanged entirely in the browser, and stored only in
+  localStorage. Disconnecting deletes the key locally.
 
 ![Brain Cells home screen with imported sheets listed, row counts and sizes, storage meter, backup and restore buttons, and an OpenRouter connection card](docs/screenshots/home-populated.png)
 
 ## What doesn't exist yet
 
-Brain Cells is early. The "AI" part of the AI spreadsheet is **not shipped**:
+Brain Cells is still early:
 
-- **AI columns** — describe a column in natural language and generate cells
-  through OpenRouter's free models, with a budget-aware scheduler for the
-  free tier's rate limits — are Phase 1.
-- **On-device models** (WebLLM / transformers.js over WebGPU, no key at all)
-  are Phase 2.
+- **On-device models** (WebLLM / transformers.js over WebGPU) — the zero-key
+  mode where generation needs no OpenRouter account at all — are Phase 2.
+- **Validate-to-teach**: marking cells as correct so they become few-shot
+  examples for regeneration.
+- A persistent job queue that resumes generation automatically on reopen
+  (today you click Generate again and it continues from where it stopped).
 
 The full plan, requirements, and reasoning are in the
 [product requirements document](docs/BRAIN_CELLS_PRD.md) (see §10 for the
@@ -84,10 +98,11 @@ machines.
 
 A recent Chrome, Edge, Firefox, or Safari. The app needs OPFS for
 persistence (without it, sheets work but don't survive the tab) and
-WebAssembly for DuckDB. The DuckDB-WASM bundles load from jsDelivr and the
-Parquet extension from extensions.duckdb.org, so the first load needs network
-access; deployments that can't reach a CDN can self-host those assets via the
-overrides documented in [`src/lib/duckdb/engine.ts`](src/lib/duckdb/engine.ts).
+WebAssembly for DuckDB. The DuckDB-WASM runtime is served from the app's own
+origin (staged from the pinned npm package at build time — no runtime CDN);
+only DuckDB's Parquet extension loads from extensions.duckdb.org. Both are
+overridable for air-gapped deployments via the globals documented in
+[`src/lib/duckdb/engine.ts`](src/lib/duckdb/engine.ts).
 
 ## Development
 
@@ -106,9 +121,16 @@ pnpm e2e        # end-to-end browser checks (run pnpm build first)
 The e2e harness ([`e2e/verify.mjs`](e2e/verify.mjs)) serves the built `out/`
 directory and drives headless Chromium through the real flows: DuckDB boot, a
 100,000-row CSV import, cell edits, OPFS persistence across a reload,
-CSV/XLSX/Parquet export, backup download and restore, and the OpenRouter
-PKCE round-trip with openrouter.ai mocked at the network layer. It stages the
-DuckDB assets same-origin, so after the first run it works fully offline.
+CSV/XLSX/Parquet export, backup download/replace/delete-and-restore, the
+OpenRouter PKCE round-trip, and AI column generation with batched
+completions — with openrouter.ai mocked at the network layer. After the
+first run (which caches the Parquet extension) it works fully offline. CI
+runs the whole suite on every PR.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules and
+[SECURITY.md](SECURITY.md) for the threat model (short version: no backend
+means the client is everything — untrusted content always renders as plain
+text, and a CSP confines network egress).
 
 ## Architecture
 
@@ -118,7 +140,9 @@ Browser (all state lives here)
 ├── Glide Data Grid — canvas-based, virtualized, editable
 ├── DuckDB-WASM in a Web Worker — each sheet is a table in one
 │   OPFS-backed database file (opfs://brain-cells.db)
-├── localStorage — OpenRouter key and connection state
+├── AI columns (src/lib/ai) — {{column}} templating, row batching,
+│   budget-aware scheduling against the free tier's rate limits
+├── localStorage — OpenRouter key, connection state, daily budget
 └── direct HTTPS to openrouter.ai — OAuth PKCE + completions,
     :free models only (no proxy in between)
 ```
@@ -138,5 +162,5 @@ It began as a rebuild inspired by
 Cells reuses its concept and UX model and adapts its DuckDB data model, but
 the runtime code is written from scratch for a browser-only architecture.
 See [`NOTICE`](NOTICE) for the attribution. The original AI Sheets codebase
-is preserved unmodified in [`legacy/`](legacy/) for reference and is excluded
-from builds.
+was kept in-tree under `legacy/` during the rebuild and remains available in
+this repository's git history and upstream.
