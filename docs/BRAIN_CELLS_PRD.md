@@ -125,6 +125,18 @@ models), and everyone's data stays on their own laptop.
   (`:free` models), Cerebras, Hugging Face Inference (free tier), plus a generic
   **OpenAI-compatible endpoint** slot (covers Ollama/vLLM/LM Studio on localhost — and
   since the app runs in the user's browser, localhost endpoints work naturally).
+- R9b. **First-class FreeLLMAPI integration:**
+  [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) (MIT, TypeScript) is a
+  self-hosted OpenAI-compatible proxy that aggregates 18+ free providers (~161 free
+  models) behind one endpoint with rate-limit-aware routing, failover, and encrypted
+  key storage. Brain Cells treats it as a premier connection option: a "Connect
+  FreeLLMAPI" flow that detects a local instance (default `http://localhost:3001/v1`),
+  accepts its unified `freellmapi-…` key, and uses `model: "auto"` for
+  provider-agnostic routing. Users who run it get pooling/failover managed by a
+  dedicated tool; Brain Cells' own scheduler (R11) then only handles per-job
+  concurrency. Its MIT-licensed provider catalog and routing logic are also the
+  preferred seed/dependency for our registry (R8) and scheduler (R11) rather than
+  hand-rolling them.
 - R10. **Zero-key mode:** on-device inference via WebGPU (WebLLM and/or
   transformers.js) for small models — no key, no network, fully private. Feature-
   detected; offered as the default when no key is configured. Also used for
@@ -273,10 +285,13 @@ concept, UX model, and any ported prompt/template code), no HF branding.
 
 ## 15. Open questions (for discussion)
 
-1. **"Free LLM APIs built on GitHub" — scope check:** the design assumes this means
-   (a) GitHub Models (`models.github.ai`, free with a GitHub token) **and** (b) the
-   free providers catalogued in community GitHub registries (Groq, Gemini, OpenRouter
-   free, Cerebras, …). Confirm, or narrow to GitHub Models only.
+1. **"Free LLM APIs built on GitHub" — scope check (updated):** direction confirmed
+   toward FreeLLMAPI (tashfeenahmed/freellmapi) as the flagship integration (R9b),
+   alongside direct connections to individual free providers for users who don't run
+   a local proxy. Note FreeLLMAPI is self-hosted (Docker/Node/desktop) — it cannot
+   run inside Brain Cells' Vercel deployment (it needs persistence and a long-lived
+   process), and hosting a shared instance would violate the no-server-keys
+   principle. It is a *companion app*, not our backend.
 2. **Is a "free key in 2 minutes" onboarding acceptable** as the primary path?
    (Truly keyless *hosted* inference doesn't reliably exist; keyless = on-device mode.)
 3. **Grid choice:** Glide Data Grid vs. TanStack — decide via Phase 0 spike.
