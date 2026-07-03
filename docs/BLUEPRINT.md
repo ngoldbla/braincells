@@ -128,12 +128,9 @@ isolated project — nothing else depends on it).
    in a raw exception. It now throws a friendly, actionable error.
 2. **Bounded error bodies.** `runTestCompletion` interpolated the entire
    response body into thrown errors; now sliced like the rest of the client.
-3. **Documented CSP.** SECURITY.md now specifies the exact
-   Content-Security-Policy deployers should set (the app's full origin list:
-   self-hosted DuckDB bundles via blob: workers, OpenRouter, Hugging Face
-   CDN for WebLLM weights). Set as headers at the hosting layer — a meta tag
-   can't cover workers and frame-ancestors, and hard-coding it in the app
-   would break self-hosters with different mirrors.
+3. **CSP: already in place.** Review flagged it, but `src/app/layout.tsx`
+   already ships a restrictive meta-tag CSP documented in SECURITY.md — no
+   change needed beyond noting the finding was stale.
 
 Considered and deliberately not done:
 - **OAuth `state` parameter**: OpenRouter's PKCE flow is not documented to
