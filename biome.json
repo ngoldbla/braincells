@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!legacy", "!out", "!.next", "!pnpm-lock.yaml"]
+    "includes": ["**", "!out", "!.next", "!pnpm-lock.yaml"]
   },
   "formatter": {
     "enabled": true,
