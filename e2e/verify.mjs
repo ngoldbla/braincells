@@ -36,19 +36,9 @@ if (!fs.existsSync(path.join(OUT, 'index.html'))) {
   process.exit(1);
 }
 
-// --- stage self-hosted DuckDB assets into the static export ----------------
-const dist = path.join(ROOT, 'node_modules', '@duckdb', 'duckdb-wasm', 'dist');
-const dbDist = path.join(OUT, 'duckdb-dist');
-fs.mkdirSync(dbDist, { recursive: true });
-for (const f of [
-  'duckdb-mvp.wasm',
-  'duckdb-eh.wasm',
-  'duckdb-browser-mvp.worker.js',
-  'duckdb-browser-eh.worker.js',
-]) {
-  fs.copyFileSync(path.join(dist, f), path.join(dbDist, f));
-}
-
+// The DuckDB-WASM bundles ship inside out/duckdb-dist — the build stages them
+// same-origin (scripts/stage-duckdb.mjs). Only the Parquet extension has to
+// be staged here: in production it loads from extensions.duckdb.org.
 const extName = 'parquet.duckdb_extension.wasm';
 const extCached = path.join(CACHE, extName);
 const extUrl = `https://extensions.duckdb.org/${DUCKDB_LIB_VERSION}/wasm_eh/${extName}`;
@@ -109,19 +99,9 @@ const context = await browser.newContext();
 const page = await context.newPage();
 page.on('pageerror', (e) => console.log('  [pageerror]', e.message.slice(0, 200)));
 
-// Point the engine at the same-origin DuckDB assets staged above.
+// The DuckDB bundles are same-origin by default; only the Parquet extension
+// repository needs redirecting to the locally staged copy (zero network).
 await page.addInitScript(() => {
-  const base = `${location.origin}/duckdb-dist`;
-  globalThis.BRAINCELLS_DUCKDB_BUNDLES = {
-    mvp: {
-      mainModule: `${base}/duckdb-mvp.wasm`,
-      mainWorker: `${base}/duckdb-browser-mvp.worker.js`,
-    },
-    eh: {
-      mainModule: `${base}/duckdb-eh.wasm`,
-      mainWorker: `${base}/duckdb-browser-eh.worker.js`,
-    },
-  };
   globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
 });
 
@@ -243,12 +223,28 @@ try {
   if (size < 10000) throw new Error(`backup zip suspiciously small: ${size}`);
   ok(`backup zip downloaded (${Math.round(size / 1024)} KB)`);
 
+  // Restoring on the browser that made the backup replaces the sheet (same
+  // id) instead of duplicating it.
   await page.locator('input[type=file][accept=".zip"]').setInputFiles(backupPath);
-  await page.waitForFunction(
-    () => (document.body.innerText.match(/100,000 rows/g) ?? []).length === 2,
-    { timeout: 180000 },
+  await page
+    .waitForSelector('button:has-text("Restoring…")', { timeout: 5000 })
+    .catch(() => {});
+  await page.waitForSelector('button:has-text("Restore backup")', { timeout: 180000 });
+  const afterRestore = await page.evaluate(
+    () => (document.body.innerText.match(/100,000 rows/g) ?? []).length,
   );
-  ok('backup restored as a second sheet with an identical row count');
+  if (afterRestore !== 1) {
+    throw new Error(`expected 1 sheet after idempotent restore, saw ${afterRestore}`);
+  }
+  ok('restore on the same browser replaces the sheet (no duplicate)');
+
+  // Disaster recovery: delete the sheet, restore it from the zip.
+  await page.click('li:has-text("100,000 rows") >> button:has-text("Delete")');
+  await page.click('button:has-text("Delete sheet")');
+  await page.waitForSelector('text=No sheets yet', { timeout: 60000 });
+  await page.locator('input[type=file][accept=".zip"]').setInputFiles(backupPath);
+  await page.waitForSelector('text=100,000 rows', { timeout: 180000 });
+  ok('deleted sheet restored from the backup zip with an identical row count');
 } catch (e) {
   fail('backup/restore', e.message);
 }
@@ -280,11 +276,11 @@ try {
 
   const importInput = page.locator('input[type=file][accept*=".csv"]');
   await importInput.setInputFiles(saved.parquet);
-  await sheetCount(3);
+  await sheetCount(2);
   ok('Parquet import round-trips with all 100k rows');
 
   await importInput.setInputFiles(saved.xlsx);
-  await sheetCount(4);
+  await sheetCount(3);
   ok('XLSX import round-trips with all 100k rows');
 
   const tsv = path.join(tmp, 'tiny.tsv');

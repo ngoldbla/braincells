@@ -8,7 +8,9 @@
     "node": ">=20"
   },
   "scripts": {
+    "predev": "node scripts/stage-duckdb.mjs",
     "dev": "next dev",
+    "prebuild": "node scripts/stage-duckdb.mjs",
     "build": "next build",
     "start": "npx serve out",
     "typecheck": "tsc --noEmit",

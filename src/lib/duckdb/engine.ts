@@ -36,11 +36,11 @@ interface EngineState {
 let statePromise: Promise<EngineState> | null = null;
 
 /**
- * DuckDB-WASM assets come from jsDelivr by default (PRD R15b: heavy assets
- * stay off our bandwidth). Deployments that can't reach a CDN (air-gapped,
- * strict egress policies) — and our browser tests — can self-host the
- * `@duckdb/duckdb-wasm/dist` files and point this global at them before the
- * first sheet operation.
+ * DuckDB-WASM assets are served same-origin from /duckdb-dist, staged into
+ * public/ from node_modules by scripts/stage-duckdb.mjs at dev/build time —
+ * no runtime CDN dependency. Deployments that would rather serve them from
+ * elsewhere (e.g. jsDelivr via duckdb.getJsDelivrBundles()) can point this
+ * global at other bundles before the first sheet operation.
  */
 declare global {
   var BRAINCELLS_DUCKDB_BUNDLES: duckdb.DuckDBBundles | undefined;
@@ -53,8 +53,22 @@ declare global {
   var BRAINCELLS_DUCKDB_EXTENSION_REPO: string | undefined;
 }
 
+function sameOriginBundles(): duckdb.DuckDBBundles {
+  const base = `${location.origin}/duckdb-dist`;
+  return {
+    mvp: {
+      mainModule: `${base}/duckdb-mvp.wasm`,
+      mainWorker: `${base}/duckdb-browser-mvp.worker.js`,
+    },
+    eh: {
+      mainModule: `${base}/duckdb-eh.wasm`,
+      mainWorker: `${base}/duckdb-browser-eh.worker.js`,
+    },
+  };
+}
+
 async function resolveBundle(): Promise<duckdb.DuckDBBundle> {
-  const bundles = globalThis.BRAINCELLS_DUCKDB_BUNDLES ?? duckdb.getJsDelivrBundles();
+  const bundles = globalThis.BRAINCELLS_DUCKDB_BUNDLES ?? sameOriginBundles();
   return duckdb.selectBundle(bundles);
 }
 
@@ -62,8 +76,9 @@ async function boot(): Promise<EngineState> {
   const bundle = await resolveBundle();
   if (!bundle.mainWorker) throw new Error('No DuckDB-WASM worker bundle available');
 
-  // The worker script is cross-origin (jsDelivr), so wrap it in a same-origin
-  // blob that importScripts() it — the documented duckdb-wasm CDN pattern.
+  // Wrap the worker script in a same-origin blob that importScripts() it —
+  // the documented duckdb-wasm pattern. Works for our same-origin default
+  // and keeps the BRAINCELLS_DUCKDB_BUNDLES override free to point at a CDN.
   const workerUrl = URL.createObjectURL(
     new Blob([`importScripts("${bundle.mainWorker}");`], { type: 'text/javascript' }),
   );
