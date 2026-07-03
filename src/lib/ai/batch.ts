@@ -15,12 +15,50 @@ export const SYSTEM_PROMPT =
   'You are a rigorous, intelligent data-processing engine. Generate only the ' +
   'requested response format, with no explanations following the user instruction.';
 
+/**
+ * A cell the user validated as correct (PRD R13): the row's referenced
+ * values plus the approved output, shown to the model as a worked example.
+ */
+export interface FewShotExample {
+  values: Record<string, CellValue | undefined>;
+  output: string;
+}
+
+function exampleRowData(
+  refs: string[],
+  values: Record<string, CellValue | undefined>,
+): Record<string, CellValue> {
+  return Object.fromEntries(
+    refs.map((r) => [r, values[r] === undefined ? null : values[r]]),
+  );
+}
+
 /** Render the user message for a single-row request. */
 export function buildSinglePrompt(
   template: string,
   row: Record<string, CellValue | undefined>,
+  examples: FewShotExample[] = [],
 ): string {
-  return renderTemplate(template, row);
+  if (!examples.length) return renderTemplate(template, row);
+  const parts = [
+    'The user marked these outputs as correct for the same instruction.',
+    'Match their style and format exactly.',
+    '',
+  ];
+  examples.forEach((ex, i) => {
+    parts.push(
+      `# Example ${i + 1}`,
+      renderTemplate(template, ex.values),
+      `# Correct output ${i + 1}`,
+      ex.output,
+      '',
+    );
+  });
+  parts.push(
+    '# Now respond to this. Output only the answer.',
+    renderTemplate(template, row),
+  );
+  return parts.join('\n');
 }
 
 /**
@@ -30,11 +68,20 @@ export function buildSinglePrompt(
 export function buildBatchPrompt(
   template: string,
   rows: Record<string, CellValue | undefined>[],
+  examples: FewShotExample[] = [],
 ): string {
   const refs = extractRefs(template);
-  const rowData = rows.map((row) =>
-    Object.fromEntries(refs.map((r) => [r, row[r] === undefined ? null : row[r]])),
-  );
+  const rowData = rows.map((row) => exampleRowData(refs, row));
+  const exampleSection = examples.length
+    ? [
+        '',
+        '# Validated examples (input row → correct output, approved by the user)',
+        ...examples.map(
+          (ex) =>
+            `${JSON.stringify(exampleRowData(refs, ex.values))} → ${JSON.stringify(ex.output)}`,
+        ),
+      ]
+    : [];
   return [
     `Apply the instruction below independently to each of the ${rows.length} rows.`,
     `Reply with a JSON array of exactly ${rows.length} strings — element i is the`,
@@ -42,6 +89,7 @@ export function buildBatchPrompt(
     '',
     '# Instruction (per row; {{name}} refers to that row\'s "name" value)',
     template,
+    ...exampleSection,
     '',
     '# Rows',
     JSON.stringify(rowData),

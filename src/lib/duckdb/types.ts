@@ -20,6 +20,29 @@ export interface ColumnMeta {
   model: string | null;
 }
 
+/**
+ * Lifecycle of a generation job in the _jobs catalog table:
+ * - 'queued': should run — either running right now or interrupted (tab
+ *   closed, budget exhausted) and due to auto-resume when the sheet reopens.
+ * - 'done': the last run filled everything it intended to.
+ * - 'stopped': the user stopped it (or it failed repeatedly); never
+ *   auto-resumed — clicking Generate re-queues it.
+ */
+export type JobStatus = 'queued' | 'done' | 'stopped';
+
+/** A persisted generation job for one AI column (PRD R11d). */
+export interface GenerationJob {
+  column: string;
+  status: JobStatus;
+  batchSize: number;
+}
+
+/** Row ids the user marked as correct in one column (PRD R13). */
+export interface ColumnValidations {
+  column: string;
+  rowIds: number[];
+}
+
 export interface SheetMeta {
   id: string;
   name: string;

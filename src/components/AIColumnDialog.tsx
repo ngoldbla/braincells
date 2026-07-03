@@ -209,13 +209,16 @@ export function AIColumnDialog({
               ))}
             </select>
           </label>
-          <label className="flex items-center gap-2 text-sm text-body">
+          <label
+            className="flex items-center gap-2 text-sm text-body"
+            title="Cells you marked as correct are never regenerated"
+          >
             <input
               type="checkbox"
               checked={overwrite}
               onChange={(e) => setOverwrite(e.target.checked)}
             />
-            Regenerate filled cells
+            Regenerate filled cells (keeps validated ones)
           </label>
         </div>
 

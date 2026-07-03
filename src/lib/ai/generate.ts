@@ -8,11 +8,18 @@
  * run (re)generates only cells that are still empty — so closing the tab and
  * clicking Generate again continues where the last run stopped.
  */
-import { getRowCount, getRows, updateColumnCells } from '../duckdb/engine';
+import {
+  getRowCount,
+  getRows,
+  getRowsByIds,
+  getValidatedRowIds,
+  updateColumnCells,
+} from '../duckdb/engine';
 import { OpenRouterRequestError, runCompletion } from '../openrouter/client';
 import {
   buildBatchPrompt,
   buildSinglePrompt,
+  type FewShotExample,
   parseBatchResponse,
   SYSTEM_PROMPT,
 } from './batch';
@@ -27,6 +34,8 @@ const RATE_LIMIT_BACKOFF_MS = [5_000, 15_000, 45_000];
 const MAX_CONSECUTIVE_FAILURES = 3;
 /** Rows fetched from DuckDB per scan while looking for empty cells. */
 const SCAN_PAGE_SIZE = 200;
+/** Validated cells included as few-shot examples per prompt (PRD R13). */
+const FEW_SHOT_LIMIT = 5;
 
 export interface GenerateOptions {
   sheetId: string;
@@ -80,8 +89,14 @@ interface PendingRow {
   values: Record<string, string | number | boolean | null>;
 }
 
-/** Scan the sheet for rows whose target cell needs generating. */
-async function collectPendingRows(opts: GenerateOptions): Promise<PendingRow[]> {
+/**
+ * Scan the sheet for rows whose target cell needs generating. Validated
+ * cells are never regenerated — they are the user's ground truth.
+ */
+async function collectPendingRows(
+  opts: GenerateOptions,
+  validated: Set<number>,
+): Promise<PendingRow[]> {
   const refs = extractRefs(opts.template).filter((r) => r !== opts.column);
   const columnNames = [opts.column, ...refs];
   const total = await getRowCount(opts.sheetId);
@@ -92,6 +107,7 @@ async function collectPendingRows(opts: GenerateOptions): Promise<PendingRow[]> 
       const rowId = page.rowIds[i];
       const row = page.rows[i];
       if (rowId === undefined || row === undefined) continue;
+      if (validated.has(rowId)) continue;
       const current = row[0];
       if (!opts.overwrite && current !== null && current !== '') continue;
       const values: PendingRow['values'] = {};
@@ -102,6 +118,35 @@ async function collectPendingRows(opts: GenerateOptions): Promise<PendingRow[]> 
     }
   }
   return pending;
+}
+
+/**
+ * Load up to FEW_SHOT_LIMIT validated cells as few-shot examples: the row's
+ * referenced input values plus the approved output.
+ */
+async function collectExamples(
+  opts: GenerateOptions,
+  validatedIds: number[],
+): Promise<FewShotExample[]> {
+  if (!validatedIds.length) return [];
+  const refs = extractRefs(opts.template).filter((r) => r !== opts.column);
+  const page = await getRowsByIds(
+    opts.sheetId,
+    [opts.column, ...refs],
+    validatedIds.slice(0, FEW_SHOT_LIMIT),
+  );
+  const examples: FewShotExample[] = [];
+  for (let i = 0; i < page.rowIds.length; i++) {
+    const row = page.rows[i];
+    const output = row?.[0];
+    if (output === null || output === undefined || output === '') continue;
+    const values: FewShotExample['values'] = {};
+    refs.forEach((ref, j) => {
+      values[ref] = row?.[j + 1] ?? null;
+    });
+    examples.push({ values, output: String(output) });
+  }
+  return examples;
 }
 
 /**
@@ -144,7 +189,9 @@ async function requestWithBudget(
 
 /** Fill the target column. Writes results per batch; safe to re-run anytime. */
 export async function generateColumn(opts: GenerateOptions): Promise<GenerateResult> {
-  const pending = await collectPendingRows(opts);
+  const validatedIds = await getValidatedRowIds(opts.sheetId, opts.column);
+  const pending = await collectPendingRows(opts, new Set(validatedIds));
+  const examples = await collectExamples(opts, validatedIds);
   const notes: string[] = [];
   let generated = 0;
   let promoted = false;
@@ -192,7 +239,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
         if (!row) continue;
         const text = await requestWithBudget(
           opts,
-          buildSinglePrompt(opts.template, row.values),
+          buildSinglePrompt(opts.template, row.values, examples),
           state,
           report,
         );
@@ -204,6 +251,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
           buildBatchPrompt(
             opts.template,
             batch.map((r) => r.values),
+            examples,
           ),
           state,
           report,
@@ -223,7 +271,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
             if (opts.shouldStop() || remaining(getBudget()) <= 0) break;
             const single = await requestWithBudget(
               opts,
-              buildSinglePrompt(opts.template, row.values),
+              buildSinglePrompt(opts.template, row.values, examples),
               state,
               report,
             );

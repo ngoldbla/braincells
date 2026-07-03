@@ -26,8 +26,14 @@ every PR:
   tier: it packs multiple rows into each request, throttles under the
   requests-per-minute cap, backs off on 429s, shows how many of today's free
   requests remain, and stops cleanly when they run out. Results are written
-  as they arrive, and a rerun fills only the still-empty cells — so you can
-  stop, close the tab, or run out of budget and simply continue later.
+  as they arrive, and every run is a persistent job stored next to the data:
+  close the tab mid-run or run out of budget, and generation resumes on its
+  own the next time you open the sheet — no button to press.
+- **Validate to teach**: right-click a generated cell to mark it as correct
+  (or just fix it by hand — an edit in an AI column counts as validation).
+  Validated cells are tinted green, are never regenerated, and ride along as
+  few-shot examples in every later prompt for that column, steering the model
+  toward the answers you approved.
 - **Import** CSV, TSV, XLSX (every worksheet), and Parquet files by
   drag-and-drop or file picker, parsed entirely client-side (DuckDB for
   CSV/TSV/Parquet, SheetJS for XLSX). Blank sheets can be created from
@@ -42,9 +48,10 @@ every PR:
 - **Export** any sheet as CSV, XLSX, or Parquet, generated in the browser —
   no upload.
 - **Back up and restore**: one click downloads a zip of every sheet as
-  Parquet plus a manifest (including timestamps and AI column
-  configurations); dropping that zip into the app on any machine restores
-  everything. Restoring on the browser that made the backup replaces the
+  Parquet plus a manifest (including timestamps, AI column configurations,
+  validated cells, and generation queue state — an interrupted run resumes
+  on the machine you restore to); dropping that zip into the app on any
+  machine restores everything. Restoring on the browser that made the backup replaces the
   matching sheets instead of duplicating them. A storage meter shows quota
   usage.
 - **Connect OpenRouter** with one click via its OAuth PKCE flow (or paste a
@@ -60,10 +67,6 @@ Brain Cells is still early:
 
 - **On-device models** (WebLLM / transformers.js over WebGPU) — the zero-key
   mode where generation needs no OpenRouter account at all — are Phase 2.
-- **Validate-to-teach**: marking cells as correct so they become few-shot
-  examples for regeneration.
-- A persistent job queue that resumes generation automatically on reopen
-  (today you click Generate again and it continues from where it stopped).
 
 The full plan, requirements, and reasoning are in the
 [product requirements document](docs/BRAIN_CELLS_PRD.md) (see §10 for the
