@@ -23,18 +23,14 @@
     "@glideapps/glide-data-grid": "6.0.4-alpha24",
     "apache-arrow": "^17.0.0",
     "fflate": "^0.8.3",
-    "lodash": "^4.18.1",
-    "marked": "^18.0.5",
     "next": "^16.2.10",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "react-responsive-carousel": "^3.2.23",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.2",
     "@tailwindcss/postcss": "^4.3.2",
-    "@types/lodash": "^4.17.24",
     "@types/node": "^26.1.0",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
