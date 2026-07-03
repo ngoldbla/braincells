@@ -20,7 +20,7 @@ export function StorageMeter({ refreshToken }: { refreshToken: number }) {
       : null;
 
   return (
-    <div className="text-sm text-stone-500">
+    <div className="text-sm text-muted">
       <div className="flex items-center gap-2">
         <span>
           Browser storage: {formatBytes(estimate.usageBytes)}
@@ -28,7 +28,7 @@ export function StorageMeter({ refreshToken }: { refreshToken: number }) {
         </span>
         {estimate.persisted === false && (
           <span
-            className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800"
+            className="rounded-xs bg-signature-yellow px-1.5 py-0.5 text-xs font-medium text-ink"
             title="The browser has not granted persistent storage; it may evict data under storage pressure. Download backups regularly."
           >
             eviction possible
@@ -36,9 +36,9 @@ export function StorageMeter({ refreshToken }: { refreshToken: number }) {
         )}
       </div>
       {pct !== null && (
-        <div className="mt-1 h-1.5 w-64 overflow-hidden rounded bg-stone-200">
+        <div className="mt-1.5 h-1.5 w-64 overflow-hidden rounded-full bg-surface-strong">
           <div
-            className="h-full rounded bg-stone-500"
+            className="h-full rounded-full bg-muted"
             style={{ width: `${Math.max(1, pct)}%` }}
           />
         </div>

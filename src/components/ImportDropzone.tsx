@@ -16,10 +16,10 @@ export function ImportDropzone({
 
   return (
     <button
-      className={`w-full rounded-xl border-2 border-dashed p-8 text-center transition-colors ${
+      className={`w-full rounded-md border-2 border-dashed p-10 text-center transition-colors ${
         dragging
-          ? 'border-emerald-500 bg-emerald-50'
-          : 'border-stone-300 bg-white hover:border-stone-400'
+          ? 'border-ink bg-signature-peach'
+          : 'border-signature-mustard bg-signature-cream'
       } ${busy ? 'pointer-events-none opacity-60' : ''}`}
       onClick={() => inputRef.current?.click()}
       onDragOver={(e) => {
@@ -46,10 +46,10 @@ export function ImportDropzone({
           if (files.length) onFiles(files);
         }}
       />
-      <p className="font-medium text-stone-700">
+      <p className="text-base font-medium text-ink">
         {busy ? 'Importing…' : 'Drop a file here, or click to choose'}
       </p>
-      <p className="mt-1 text-sm text-stone-500">
+      <p className="mt-1 text-sm text-muted">
         CSV, TSV, XLSX, or Parquet — parsed entirely in your browser
       </p>
     </button>

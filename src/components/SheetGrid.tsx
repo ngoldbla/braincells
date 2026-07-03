@@ -25,6 +25,29 @@ interface HeaderMenu {
   bounds: Rectangle;
 }
 
+/**
+ * Glide theme matched to the design tokens in globals.css: hairline grid
+ * lines, ink headers at weight 500, and the info-border blue as the cell
+ * focus ring (the system's focused-input outline color).
+ */
+const GRID_THEME = {
+  accentColor: '#458fff',
+  accentFg: '#ffffff',
+  accentLight: 'rgba(69, 143, 255, 0.12)',
+  textDark: '#333840',
+  textMedium: '#41454d',
+  textLight: '#9297a0',
+  textHeader: '#181d26',
+  bgCell: '#ffffff',
+  bgCellMedium: '#f8fafc',
+  bgHeader: '#f8fafc',
+  bgHeaderHasFocus: '#e0e2e6',
+  bgHeaderHovered: '#f8fafc',
+  borderColor: '#dddddd',
+  headerFontStyle: '500 13px',
+  baseFontStyle: '13px',
+};
+
 export function SheetGrid({
   sheetId,
   columns,
@@ -143,10 +166,24 @@ export function SheetGrid({
 
   const menuColumn = menu === null ? undefined : columns[menu.columnIndex];
 
+  // The grid paints to <canvas>, so the next/font hashed family name has to
+  // be resolved from a computed style rather than referenced as a CSS var.
+  const theme = useMemo(
+    () => ({
+      ...GRID_THEME,
+      fontFamily:
+        typeof document === 'undefined'
+          ? 'sans-serif'
+          : getComputedStyle(document.body).fontFamily,
+    }),
+    [],
+  );
+
   return (
     <div className="relative h-full w-full">
       <DataEditor
         ref={gridRef}
+        theme={theme}
         width="100%"
         height="100%"
         columns={gridColumns}
@@ -170,11 +207,11 @@ export function SheetGrid({
             onClick={() => setMenu(null)}
           />
           <div
-            className="absolute z-50 w-40 rounded-lg border border-stone-200 bg-white py-1 shadow-lg"
+            className="absolute z-50 w-44 rounded-md border border-hairline bg-canvas py-1 shadow-sm"
             style={{ left: menu.bounds.x, top: menu.bounds.y + menu.bounds.height }}
           >
             <button
-              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-stone-50"
+              className="block w-full px-4 py-1.5 text-left text-sm text-body active:bg-surface-strong"
               onClick={() => {
                 setMenu(null);
                 onRenameColumn(menuColumn.name);
@@ -183,7 +220,7 @@ export function SheetGrid({
               Rename column
             </button>
             <button
-              className="block w-full px-3 py-1.5 text-left text-sm text-red-700 hover:bg-red-50"
+              className="block w-full px-4 py-1.5 text-left text-sm text-signature-coral active:bg-surface-strong"
               onClick={() => {
                 setMenu(null);
                 onDropColumn(menuColumn.name);

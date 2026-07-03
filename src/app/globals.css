@@ -1,11 +1,120 @@
 @import "tailwindcss";
 
-:root {
-  --background: #fafaf9;
-  --foreground: #1c1917;
+/*
+ * Airtable-flavored design tokens.
+ *
+ * The system is white canvas + near-black ink: the primary action color IS
+ * ink (#181d26), never link blue. Brand voltage comes from full-bleed
+ * "signature" surfaces (coral, forest, cream, dark navy) rather than
+ * gradients or accent walls. Radius is hierarchical: 12px for primary CTAs
+ * and signature cards, 10px for content cards, 6px for inputs and small
+ * inline buttons.
+ */
+@theme {
+  /* Brand & ink */
+  --color-primary: #181d26;
+  --color-primary-active: #0d1218;
+  --color-ink: #181d26;
+  --color-body: #333840;
+  --color-muted: #41454d;
+  --color-border-strong: #9297a0;
+  --color-on-primary: #ffffff;
+
+  /* Surfaces */
+  --color-canvas: #ffffff;
+  --color-surface-soft: #f8fafc;
+  --color-surface-strong: #e0e2e6;
+  --color-surface-dark: #181d26;
+  --color-surface-dark-elevated: #1d1f25;
+  --color-hairline: #dddddd;
+
+  /* Signature card surfaces — full-bleed brand moments only */
+  --color-signature-coral: #aa2d00;
+  --color-signature-forest: #0a2e0e;
+  --color-signature-cream: #f5e9d4;
+  --color-signature-peach: #fcab79;
+  --color-signature-mint: #a8d8c4;
+  --color-signature-yellow: #f4d35e;
+  --color-signature-mustard: #d9a441;
+
+  /* Semantic */
+  --color-link: #1b61c9;
+  --color-link-active: #1a3866;
+  --color-info: #254fad;
+  --color-info-border: #458fff;
+  --color-success: #006400;
+  --color-success-border: #39bf45;
+
+  /* Hierarchical radius scale */
+  --radius-xs: 2px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+
+  --font-sans:
+    var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen,
+    Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
+  background: var(--color-canvas);
+  color: var(--color-body);
+  font-family: var(--font-sans);
+}
+
+@layer components {
+  /* Near-black pill-free primary CTA: confident and final, one per viewport. */
+  .btn-primary {
+    border-radius: var(--radius-lg);
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.4;
+    padding: 12px 24px;
+  }
+  .btn-primary:active {
+    background: var(--color-primary-active);
+  }
+  .btn-primary:disabled {
+    background: var(--color-border-strong);
+  }
+
+  /* White hairline-outline partner to .btn-primary. Stays white on dark
+     signature surfaces too — the system never inverts to translucent. */
+  .btn-secondary {
+    border-radius: var(--radius-lg);
+    background: var(--color-canvas);
+    border: 1px solid var(--color-hairline);
+    color: var(--color-ink);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.4;
+    padding: 8px 16px;
+  }
+  .btn-secondary:active {
+    background: var(--color-surface-strong);
+  }
+  .btn-secondary:disabled {
+    border-color: var(--color-hairline);
+    color: var(--color-border-strong);
+  }
+
+  /* Small inline buttons share the input radius (6px), not the CTA radius. */
+  .btn-inline {
+    border-radius: var(--radius-sm);
+    background: var(--color-canvas);
+    border: 1px solid var(--color-hairline);
+    color: var(--color-ink);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.4;
+    padding: 4px 10px;
+  }
+  .btn-inline:active {
+    background: var(--color-surface-strong);
+  }
+  .btn-inline:disabled {
+    color: var(--color-border-strong);
+  }
 }

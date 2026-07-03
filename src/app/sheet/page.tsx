@@ -82,7 +82,7 @@ function SheetView() {
   if (!sheetId) {
     return (
       <ErrorScreen message="No sheet selected.">
-        <Link href="/" className="underline">
+        <Link href="/" className="text-link underline active:text-link-active">
           Back to your sheets
         </Link>
       </ErrorScreen>
@@ -91,24 +91,24 @@ function SheetView() {
   if (error) {
     return (
       <ErrorScreen message={error}>
-        <Link href="/" className="underline">
+        <Link href="/" className="text-link underline active:text-link-active">
           Back to your sheets
         </Link>
       </ErrorScreen>
     );
   }
   if (!meta || !columns) {
-    return <p className="p-6 text-sm text-stone-400">Opening sheet…</p>;
+    return <p className="p-6 text-sm text-muted">Opening sheet…</p>;
   }
 
   return (
     <div className="flex h-screen flex-col">
-      <header className="flex flex-wrap items-center gap-3 border-b border-stone-200 bg-white px-4 py-2">
-        <Link href="/" className="text-sm text-stone-500 hover:underline">
+      <header className="flex h-14 flex-wrap items-center gap-3 border-b border-hairline bg-canvas px-4">
+        <Link href="/" className="text-sm font-medium text-muted active:text-ink">
           ← Sheets
         </Link>
         <button
-          className="max-w-xs truncate font-semibold text-stone-900 hover:underline"
+          className="max-w-xs truncate text-base font-medium text-ink"
           title="Rename sheet"
           onClick={() => {
             const name = prompt('Rename sheet', meta.name);
@@ -117,10 +117,12 @@ function SheetView() {
         >
           {meta.name}
         </button>
-        <span className="text-xs text-stone-400">{formatCount(totalRows)} rows</span>
-        <div className="ml-auto flex items-center gap-2 text-sm">
+        <span className="text-sm font-medium tracking-[0.16px] text-muted">
+          {formatCount(totalRows)} rows
+        </span>
+        <div className="ml-auto flex items-center gap-2">
           <button
-            className="rounded-lg border border-stone-300 px-3 py-1.5 hover:bg-stone-50"
+            className="btn-inline"
             disabled={busy !== null}
             onClick={() =>
               run('add-column', async () => {
@@ -131,17 +133,17 @@ function SheetView() {
             + Column
           </button>
           <button
-            className="rounded-lg border border-stone-300 px-3 py-1.5 hover:bg-stone-50"
+            className="btn-inline"
             disabled={busy !== null}
             onClick={() => run('add-rows', () => appendRows(sheetId, 100))}
           >
             + 100 rows
           </button>
-          <span className="mx-1 h-5 w-px bg-stone-200" />
+          <span className="mx-1 h-5 w-px bg-hairline" />
           {(['csv', 'xlsx', 'parquet'] as const).map((format) => (
             <button
               key={format}
-              className="rounded-lg border border-stone-300 px-3 py-1.5 uppercase hover:bg-stone-50"
+              className="btn-inline uppercase"
               disabled={busy !== null}
               onClick={() => handleExport(format)}
             >
@@ -180,16 +182,16 @@ function ErrorScreen({
   children?: React.ReactNode;
 }) {
   return (
-    <main className="mx-auto max-w-xl px-6 py-16 text-center">
-      <p className="text-stone-700">{message}</p>
-      <div className="mt-4 text-sm text-stone-500">{children}</div>
+    <main className="mx-auto max-w-xl px-6 py-24 text-center">
+      <p className="text-body">{message}</p>
+      <div className="mt-4 text-sm text-muted">{children}</div>
     </main>
   );
 }
 
 export default function SheetPage() {
   return (
-    <Suspense fallback={<p className="p-6 text-sm text-stone-400">Opening sheet…</p>}>
+    <Suspense fallback={<p className="p-6 text-sm text-muted">Opening sheet…</p>}>
       <SheetView />
     </Suspense>
   );
