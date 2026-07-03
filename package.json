@@ -15,10 +15,11 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "e2e": "node e2e/verify.mjs"
   },
   "dependencies": {
-    "@duckdb/duckdb-wasm": "1.33.1-dev57.0",
+    "@duckdb/duckdb-wasm": "1.32.0",
     "@glideapps/glide-data-grid": "6.0.4-alpha24",
     "apache-arrow": "^17.0.0",
     "fflate": "^0.8.3",

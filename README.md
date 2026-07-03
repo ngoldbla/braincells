@@ -36,7 +36,13 @@ pnpm lint       # Biome (format + lint)
 pnpm typecheck  # tsc --noEmit
 pnpm build      # static export into out/
 pnpm start      # serve the static export locally
+pnpm e2e        # browser end-to-end checks against out/ (build first)
 ```
+
+The e2e suite (`e2e/verify.mjs`) drives headless Chromium through the real
+flows — 100k-row import, cell edits, OPFS persistence across reload, exports,
+backup/restore, and the OpenRouter PKCE round-trip (OpenRouter mocked at the
+network layer). It self-hosts the DuckDB assets, so it runs fully offline.
 
 The build is a pure static export (`output: 'export'`): no server functions, no
 environment variables, no database. Deploy `out/` to any static host.

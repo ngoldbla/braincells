@@ -34,8 +34,31 @@ interface EngineState {
 
 let statePromise: Promise<EngineState> | null = null;
 
+/**
+ * DuckDB-WASM assets come from jsDelivr by default (PRD R15b: heavy assets
+ * stay off our bandwidth). Deployments that can't reach a CDN (air-gapped,
+ * strict egress policies) — and our browser tests — can self-host the
+ * `@duckdb/duckdb-wasm/dist` files and point this global at them before the
+ * first sheet operation.
+ */
+declare global {
+  var BRAINCELLS_DUCKDB_BUNDLES: duckdb.DuckDBBundles | undefined;
+  /**
+   * Base URL of a DuckDB extension repository mirror. Parquet support is a
+   * DuckDB extension autoloaded from extensions.duckdb.org; environments
+   * that can't reach it can self-host `{repo}/{duckdb-version}/wasm_eh/
+   * parquet.duckdb_extension.wasm` and point this at `{repo}`.
+   */
+  var BRAINCELLS_DUCKDB_EXTENSION_REPO: string | undefined;
+}
+
+async function resolveBundle(): Promise<duckdb.DuckDBBundle> {
+  const bundles = globalThis.BRAINCELLS_DUCKDB_BUNDLES ?? duckdb.getJsDelivrBundles();
+  return duckdb.selectBundle(bundles);
+}
+
 async function boot(): Promise<EngineState> {
-  const bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
+  const bundle = await resolveBundle();
   if (!bundle.mainWorker) throw new Error('No DuckDB-WASM worker bundle available');
 
   // The worker script is cross-origin (jsDelivr), so wrap it in a same-origin
@@ -57,6 +80,11 @@ async function boot(): Promise<EngineState> {
   }
 
   const conn = await db.connect();
+  if (globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO) {
+    await conn.query(
+      `SET custom_extension_repository=${lit(globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO)}`,
+    );
+  }
   await conn.query(`
     CREATE TABLE IF NOT EXISTS _sheets (
       id VARCHAR PRIMARY KEY,
@@ -96,8 +124,8 @@ async function requestPersistence(): Promise<void> {
 async function checkpoint(conn: duckdb.AsyncDuckDBConnection): Promise<void> {
   try {
     await conn.query('CHECKPOINT');
-  } catch {
-    // In-memory fallback or nothing to flush.
+  } catch (e) {
+    console.warn('CHECKPOINT failed', e);
   }
 }
 
