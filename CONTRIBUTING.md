@@ -2,7 +2,8 @@
 
 Thanks for your interest! Brain Cells is early and contributions of every size
 are welcome — bug reports, docs fixes, features from the
-[PRD roadmap](docs/BRAIN_CELLS_PRD.md).
+[roadmap](ROADMAP.md) (requirements and reasoning in the
+[PRD](docs/BRAIN_CELLS_PRD.md)).
 
 ## Ground rules
 

@@ -78,9 +78,9 @@ Brain Cells is still early:
 - **Cross-device sync**: jobs and validations resume on the same browser, or
   on another machine via a backup zip — there's no live sync.
 
-The full plan, requirements, and reasoning are in the
-[product requirements document](docs/BRAIN_CELLS_PRD.md) (see §10 for the
-phased rollout).
+What's shipped, what's next, and in what order is tracked in the
+[roadmap](ROADMAP.md); the requirements and reasoning behind it are in the
+[product requirements document](docs/BRAIN_CELLS_PRD.md).
 
 ## Using it
 

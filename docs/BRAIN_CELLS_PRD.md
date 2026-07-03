@@ -254,6 +254,10 @@ because we never have it.*
 
 ## 10. Rollout plan
 
+> **Status note:** this table is the original plan. Live status and the
+> updated sequencing — including phases 3+ — are tracked in
+> [`ROADMAP.md`](../ROADMAP.md) at the repo root.
+
 | Phase | Scope | Exit criteria |
 |---|---|---|
 | **0. Skeleton** (2 wks) | Next.js app on Vercel; DuckDB-WASM + OPFS; grid spike; CSV import/export | Import a 100k-row CSV, browse smoothly, export, survive a browser restart |
