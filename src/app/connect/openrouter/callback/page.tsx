@@ -36,18 +36,20 @@ function CallbackHandler() {
   }, [params, router]);
 
   return (
-    <main className="mx-auto max-w-xl px-6 py-16 text-center">
+    <main className="mx-auto max-w-xl px-6 py-24 text-center">
       {error ? (
         <>
-          <p className="text-red-700">Could not connect OpenRouter: {error}</p>
-          <p className="mt-4 text-sm text-stone-500">
-            <Link href="/" className="underline">
+          <p className="font-medium text-signature-coral">
+            Could not connect OpenRouter: {error}
+          </p>
+          <p className="mt-4 text-sm">
+            <Link href="/" className="text-link underline active:text-link-active">
               Back to Brain Cells
             </Link>
           </p>
         </>
       ) : (
-        <p className="text-stone-600">Connecting to OpenRouter…</p>
+        <p className="text-muted">Connecting to OpenRouter…</p>
       )}
     </main>
   );
@@ -56,9 +58,7 @@ function CallbackHandler() {
 export default function OpenRouterCallbackPage() {
   return (
     <Suspense
-      fallback={
-        <p className="p-6 text-center text-stone-600">Connecting to OpenRouter…</p>
-      }
+      fallback={<p className="p-6 text-center text-muted">Connecting to OpenRouter…</p>}
     >
       <CallbackHandler />
     </Suspense>

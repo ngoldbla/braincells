@@ -50,24 +50,29 @@ export function OpenRouterCard() {
     }
   };
 
+  // Dark navy signature card: the page's brand-voltage moment. Buttons on
+  // this surface stay white with ink text — the system never inverts to a
+  // translucent on-dark style.
   return (
-    <section className="rounded-xl border border-stone-200 bg-white p-5">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h2 className="font-semibold text-stone-800">OpenRouter</h2>
-          <p className="mt-0.5 text-sm text-stone-500">
+    <section className="rounded-lg bg-surface-dark p-8 text-on-primary sm:p-12">
+      <div className="flex flex-wrap items-start justify-between gap-6">
+        <div className="max-w-md">
+          <h2 className="text-2xl leading-[1.35] font-normal tracking-[0.12px]">
+            OpenRouter
+          </h2>
+          <p className="mt-2 text-sm text-white/70">
             {key
               ? 'Connected. Your API key is stored only in this browser.'
               : 'Connect once to unlock free AI models. No account with us, no pasting keys.'}
           </p>
         </div>
         {key ? (
-          <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-medium text-emerald-800">
+          <span className="rounded-full bg-signature-mint px-4 py-1.5 text-sm font-medium text-signature-forest">
             Connected
           </span>
         ) : (
           <button
-            className="shrink-0 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-700"
+            className="shrink-0 rounded-lg bg-canvas px-6 py-3 text-base font-medium text-ink active:bg-surface-strong"
             onClick={() => startConnect()}
           >
             Connect OpenRouter
@@ -76,16 +81,16 @@ export function OpenRouterCard() {
       </div>
 
       {key && (
-        <div className="mt-4 flex flex-wrap items-center gap-3">
+        <div className="mt-8 flex flex-wrap items-center gap-3">
           <button
-            className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm hover:bg-stone-50"
+            className="rounded-lg bg-canvas px-4 py-2 text-sm font-medium text-ink active:bg-surface-strong disabled:text-border-strong"
             onClick={runTest}
             disabled={test.phase === 'running'}
           >
             Run test completion
           </button>
           <button
-            className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50"
+            className="rounded-lg border border-white/30 px-4 py-2 text-sm font-medium text-white active:bg-white/10"
             onClick={() => {
               clearKey();
               setKey(null);
@@ -95,7 +100,7 @@ export function OpenRouterCard() {
             Disconnect
           </button>
           <a
-            className="text-sm text-stone-500 underline"
+            className="text-sm text-white/70 underline active:text-white"
             href="https://openrouter.ai/settings/keys"
             target="_blank"
             rel="noreferrer"
@@ -106,16 +111,16 @@ export function OpenRouterCard() {
       )}
 
       {!key && (
-        <div className="mt-3">
+        <div className="mt-6">
           <button
-            className="text-sm text-stone-500 underline"
+            className="text-sm text-white/70 underline active:text-white"
             onClick={() => setShowManual((s) => !s)}
           >
             Paste a key manually instead
           </button>
           {showManual && (
             <form
-              className="mt-2 flex gap-2"
+              className="mt-3 flex gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!manualKey.trim()) return;
@@ -129,9 +134,9 @@ export function OpenRouterCard() {
                 value={manualKey}
                 onChange={(e) => setManualKey(e.target.value)}
                 placeholder="sk-or-v1-…"
-                className="w-72 rounded-lg border border-stone-300 px-3 py-1.5 text-sm"
+                className="w-72 rounded-sm border border-hairline bg-canvas px-4 py-2 text-sm text-ink focus:border-info-border focus:outline-none"
               />
-              <button className="rounded-lg bg-stone-900 px-3 py-1.5 text-sm text-white">
+              <button className="rounded-lg bg-canvas px-4 py-2 text-sm font-medium text-ink active:bg-surface-strong">
                 Save
               </button>
             </form>
@@ -140,19 +145,19 @@ export function OpenRouterCard() {
       )}
 
       {test.phase === 'running' && (
-        <p className="mt-3 text-sm text-stone-500">{test.step}</p>
+        <p className="mt-4 text-sm text-white/70">{test.step}</p>
       )}
       {test.phase === 'done' && (
-        <div className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
+        <div className="mt-4 rounded-md bg-signature-mint p-4 text-sm text-signature-forest">
           <p>
             ✓ Completion succeeded on <code>{test.model}</code> ({test.freeModels} free
             models available)
           </p>
-          <p className="mt-1 text-emerald-700">“{test.text}”</p>
+          <p className="mt-1">“{test.text}”</p>
         </div>
       )}
       {test.phase === 'error' && (
-        <p className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-800">
+        <p className="mt-4 rounded-md bg-signature-cream p-4 text-sm font-medium text-signature-coral">
           {test.message}
         </p>
       )}
