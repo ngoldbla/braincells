@@ -334,8 +334,7 @@ try {
       // row deterministically so the test can assert cell contents.
       const req = route.request().postDataJSON();
       const userMsg =
-        [...(req.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ??
-        '';
+        [...(req.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ?? '';
       const rowsMatch = userMsg.match(/# Rows\n(\[.*\])\s*$/s);
       const content = rowsMatch
         ? JSON.stringify(
