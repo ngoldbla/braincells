@@ -511,6 +511,47 @@ export async function updateCell(
   return { promotedColumn };
 }
 
+/**
+ * Update many cells in one column with a single prepared statement and one
+ * checkpoint — the write path for AI column generation. Same VARCHAR
+ * promotion semantics as updateCell.
+ */
+export async function updateColumnCells(
+  sheetId: string,
+  column: string,
+  updates: { rowId: number; value: string | null }[],
+): Promise<CellUpdateResult> {
+  if (!updates.length) return { promotedColumn: null };
+  const state = await getState();
+  const run = async () => {
+    const stmt = await state.conn.prepare(
+      `UPDATE ${ident(sheetTable(sheetId))}
+       SET ${ident(column)} = ?
+       WHERE ${ident(ROW_KEY)} = ?`,
+    );
+    try {
+      for (const u of updates) await stmt.query(u.value, u.rowId);
+    } finally {
+      await stmt.close();
+    }
+  };
+  let promotedColumn: string | null = null;
+  try {
+    await run();
+  } catch (err) {
+    if (!isTypeMismatch(err)) throw err;
+    await state.conn.query(
+      `ALTER TABLE ${ident(sheetTable(sheetId))}
+       ALTER COLUMN ${ident(column)} SET DATA TYPE VARCHAR`,
+    );
+    await run();
+    promotedColumn = column;
+  }
+  await touchSheet(state.conn, sheetId);
+  await afterWrite(state);
+  return { promotedColumn };
+}
+
 /** Append `count` blank rows to the end of the sheet. */
 export async function appendRows(sheetId: string, count: number): Promise<void> {
   const state = await getState();

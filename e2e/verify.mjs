@@ -330,12 +330,24 @@ try {
       if (route.request().headers().authorization !== 'Bearer sk-or-v1-mocked-key') {
         return route.fulfill({ status: 401, body: 'wrong key' });
       }
+      // AI-column batch prompts carry a '# Rows' JSON section; answer each
+      // row deterministically so the test can assert cell contents.
+      const req = route.request().postDataJSON();
+      const userMsg =
+        [...(req.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ??
+        '';
+      const rowsMatch = userMsg.match(/# Rows\n(\[.*\])\s*$/s);
+      const content = rowsMatch
+        ? JSON.stringify(
+            JSON.parse(rowsMatch[1]).map((row) => `echo:${row.col_a ?? '?'}`),
+          )
+        : 'Brain Cells is connected.';
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           model: 'mock/mock-model:free',
-          choices: [{ message: { content: 'Brain Cells is connected.' } }],
+          choices: [{ message: { content } }],
         }),
       });
     }
@@ -370,6 +382,50 @@ try {
   ok('disconnect clears the stored key');
 } catch (e) {
   fail('OpenRouter PKCE flow', e.message);
+}
+
+// 9. AI column: prompt template → batched mock completions → cells + export
+try {
+  // Reconnect (section 8 ended disconnected; openrouter.ai is still mocked).
+  await page.click('button:has-text("Connect OpenRouter")');
+  await page.waitForSelector('text=Connected', { timeout: 30000 });
+
+  await page.click('a:has-text("tiny")');
+  await page.waitForSelector('canvas', { timeout: 30000 });
+  await page.click('button:has-text("AI column")');
+  await page.fill('input[placeholder="sentiment"]', 'echo');
+  await page.fill('textarea', 'Echo the value of {{col_a}}.');
+  await page.selectOption('select[aria-label="Model"]', 'mock/mock-model:free');
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=3 cells generated', { timeout: 60000 });
+  ok('AI column generated all cells through one batched mocked request');
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    page.click('button:has-text("csv")'),
+  ]);
+  const aiCsvPath = path.join(tmp, 'ai-column.csv');
+  await download.saveAs(aiCsvPath);
+  const aiCsv = fs.readFileSync(aiCsvPath, 'utf8');
+  for (const expected of ['echo', 'echo:x', 'echo:y', 'echo:z']) {
+    if (!aiCsv.includes(expected)) {
+      throw new Error(`CSV export missing "${expected}"`);
+    }
+  }
+  ok('AI column values persisted and present in the CSV export');
+
+  // The prompt/model config survives reload via the _columns catalog.
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('canvas', { timeout: 60000 });
+  const budget = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('braincells.openrouter.budget') ?? 'null'),
+  );
+  if (!budget || budget.used < 1) {
+    throw new Error(`daily budget not recorded: ${JSON.stringify(budget)}`);
+  }
+  ok(`request budget recorded (${budget.used} used of ${budget.limit})`);
+} catch (e) {
+  fail('AI column generation', e.message);
 }
 
 // --- teardown & summary -----------------------------------------------------

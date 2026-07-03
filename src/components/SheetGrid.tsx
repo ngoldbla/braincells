@@ -55,6 +55,7 @@ export function SheetGrid({
   totalRows,
   onRenameColumn,
   onDropColumn,
+  onConfigureAI,
   onError,
   onNotice,
 }: {
@@ -64,6 +65,8 @@ export function SheetGrid({
   totalRows: number;
   onRenameColumn: (name: string) => void;
   onDropColumn: (name: string) => void;
+  /** Open the AI column dialog for this column. */
+  onConfigureAI: (name: string) => void;
   /** A cell edit failed to persist; the grid has rolled the cell back. */
   onError: (message: string) => void;
   /** Non-error information, e.g. a column being converted to text. */
@@ -94,15 +97,20 @@ export function SheetGrid({
     [columnMeta],
   );
 
+  const aiColumns = useMemo(
+    () => new Set(columnMeta.filter((m) => m.kind === 'ai').map((m) => m.name)),
+    [columnMeta],
+  );
+
   const gridColumns = useMemo<GridColumn[]>(
     () =>
       columns.map((c) => ({
         id: c.name,
-        title: c.name,
+        title: aiColumns.has(c.name) ? `✨ ${c.name}` : c.name,
         width: localWidths.get(c.name) ?? savedWidths.get(c.name) ?? 160,
         hasMenu: true,
       })),
-    [columns, localWidths, savedWidths],
+    [columns, localWidths, savedWidths, aiColumns],
   );
 
   const onColumnResize = useCallback((column: GridColumn, newSize: number) => {
@@ -283,6 +291,15 @@ export function SheetGrid({
             className="absolute z-50 w-44 rounded-md border border-hairline bg-canvas py-1 shadow-sm"
             style={{ left: menu.bounds.x, top: menu.bounds.y + menu.bounds.height }}
           >
+            <button
+              className="block w-full px-4 py-1.5 text-left text-sm text-body active:bg-surface-strong"
+              onClick={() => {
+                setMenu(null);
+                onConfigureAI(menuColumn.name);
+              }}
+            >
+              {aiColumns.has(menuColumn.name) ? '✨ Edit AI column' : '✨ Fill with AI…'}
+            </button>
             <button
               className="block w-full px-4 py-1.5 text-left text-sm text-body active:bg-surface-strong"
               onClick={() => {

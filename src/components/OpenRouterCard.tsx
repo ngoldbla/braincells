@@ -127,6 +127,9 @@ export function OpenRouterCard() {
                 storeKey(manualKey.trim());
                 setKey(manualKey.trim());
                 setManualKey('');
+                // Validate the pasted key right away instead of letting a
+                // typo surface later as a mysterious generation failure.
+                runTest();
               }}
             >
               <input

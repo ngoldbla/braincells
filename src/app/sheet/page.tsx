@@ -3,8 +3,14 @@
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { type AIColumnConfig, AIColumnDialog } from '@/components/AIColumnDialog';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
+import {
+  type GenerateProgress,
+  type GenerateResult,
+  generateColumn,
+} from '@/lib/ai/generate';
 import {
   addColumn,
   appendRows,
@@ -16,9 +22,11 @@ import {
   getSheet,
   renameColumn,
   renameSheet,
+  setColumnConfig,
 } from '@/lib/duckdb/engine';
 import type { ColumnInfo, ColumnMeta, ExportFormat, SheetMeta } from '@/lib/duckdb/types';
 import { downloadBytes, formatCount } from '@/lib/format';
+import { getStoredKey } from '@/lib/openrouter/connection';
 
 // The grid draws to <canvas>; skip prerendering it.
 const SheetGrid = dynamic(
@@ -47,8 +55,14 @@ function SheetView() {
     | { kind: 'rename-sheet' }
     | { kind: 'rename-column'; name: string }
     | { kind: 'drop-column'; name: string }
+    | { kind: 'ai-column'; existingName?: string }
     | null
   >(null);
+  const [aiJob, setAiJob] = useState<{
+    column: string;
+    progress: GenerateProgress | null;
+  } | null>(null);
+  const aiStopRef = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!sheetId) return;
@@ -92,6 +106,69 @@ function SheetView() {
       downloadBytes(bytes, `${safeName}.${format}`, EXPORT_MIME[format]);
     });
 
+  const describeResult = (column: string, result: GenerateResult): string => {
+    const base = `AI column "${column}": ${result.generated} cell${
+      result.generated === 1 ? '' : 's'
+    } generated`;
+    switch (result.reason) {
+      case 'complete':
+        return `${base}.`;
+      case 'cancelled':
+        return `${base} before you stopped it. Generate again to continue.`;
+      case 'budget-exhausted':
+        return `${base}; today's free request budget is used up. Generate again tomorrow to continue — already-filled cells are kept.`;
+      case 'too-many-failures':
+        return `${base}, then stopped after repeated request failures. ${result.notes.at(-1) ?? ''}`;
+    }
+  };
+
+  const startGeneration = async (config: AIColumnConfig, isNew: boolean) => {
+    if (!sheetId) return;
+    const apiKey = getStoredKey();
+    if (!apiKey) {
+      setBanner({ kind: 'error', text: 'Connect OpenRouter before generating.' });
+      return;
+    }
+    setDialog(null);
+    aiStopRef.current = false;
+    setAiJob({ column: config.column, progress: null });
+    try {
+      if (isNew) await addColumn(sheetId, config.column);
+      await setColumnConfig(sheetId, config.column, {
+        kind: 'ai',
+        prompt: config.template,
+        model: config.model,
+      });
+      await refresh();
+      const result = await generateColumn({
+        sheetId,
+        column: config.column,
+        template: config.template,
+        model: config.model,
+        apiKey,
+        batchSize: config.batchSize,
+        overwrite: config.overwrite,
+        shouldStop: () => aiStopRef.current,
+        onProgress: (progress) => setAiJob({ column: config.column, progress }),
+      });
+      setBanner({
+        kind: result.reason === 'too-many-failures' ? 'error' : 'info',
+        text: describeResult(config.column, result),
+      });
+      if (result.notes.length > 0) console.warn('AI column notes:', result.notes);
+    } catch (err) {
+      setBanner({
+        kind: 'error',
+        text: `AI column "${config.column}" failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      });
+    } finally {
+      setAiJob(null);
+      await refresh();
+    }
+  };
+
   if (!sheetId) {
     return (
       <ErrorScreen message="No sheet selected.">
@@ -133,6 +210,13 @@ function SheetView() {
         <div className="ml-auto flex items-center gap-2">
           <button
             className="btn-inline"
+            disabled={busy !== null || aiJob !== null}
+            onClick={() => setDialog({ kind: 'ai-column' })}
+          >
+            ✨ AI column
+          </button>
+          <button
+            className="btn-inline"
             disabled={busy !== null}
             onClick={() =>
               run('add-column', async () => {
@@ -162,6 +246,26 @@ function SheetView() {
           ))}
         </div>
       </header>
+      {aiJob && (
+        <div className="flex items-center justify-between gap-4 bg-signature-cream px-4 py-2 text-sm text-ink">
+          <span>
+            ✨ Generating &quot;{aiJob.column}&quot;
+            {aiJob.progress &&
+              ` — ${aiJob.progress.generated}/${aiJob.progress.target} cells (${aiJob.progress.activity}) · ${Math.max(
+                0,
+                aiJob.progress.budgetLimit - aiJob.progress.budgetUsed,
+              )} of ${aiJob.progress.budgetLimit} free requests left today`}
+          </span>
+          <button
+            className="shrink-0 font-medium underline"
+            onClick={() => {
+              aiStopRef.current = true;
+            }}
+          >
+            Stop
+          </button>
+        </div>
+      )}
       {banner && (
         <p
           className={`flex items-center justify-between gap-4 px-4 py-2 text-sm ${
@@ -189,6 +293,7 @@ function SheetView() {
           onNotice={(text) => setBanner({ kind: 'info', text })}
           onRenameColumn={(name) => setDialog({ kind: 'rename-column', name })}
           onDropColumn={(name) => setDialog({ kind: 'drop-column', name })}
+          onConfigureAI={(name) => setDialog({ kind: 'ai-column', existingName: name })}
         />
       </div>
 
@@ -215,6 +320,22 @@ function SheetView() {
               run('rename-column', () => renameColumn(sheetId, dialog.name, next));
             }
           }}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'ai-column' && (
+        <AIColumnDialog
+          columns={columns}
+          existing={(() => {
+            if (!dialog.existingName) return null;
+            const m = columnMeta.find(
+              (c) => c.name === dialog.existingName && c.kind === 'ai',
+            );
+            return m
+              ? { column: m.name, template: m.prompt ?? '', model: m.model ?? '' }
+              : { column: dialog.existingName, template: '', model: '' };
+          })()}
+          onSubmit={(config) => startGeneration(config, !dialog.existingName)}
           onCancel={() => setDialog(null)}
         />
       )}

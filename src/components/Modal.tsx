@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState } from 'react';
  * Small in-app modal primitives replacing window.prompt()/confirm(): styleable,
  * testable, and usable in embedded contexts where native dialogs are blocked.
  */
-function Modal({
+export function Modal({
   title,
   children,
   onClose,
