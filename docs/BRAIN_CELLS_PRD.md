@@ -1,268 +1,288 @@
-# Brain Cells — Product Requirements Document (Draft v0.1)
+# Brain Cells — Product Requirements Document (Draft v0.2)
 
-**Status:** Draft for discussion
+**Status:** Draft for discussion — v0.2 is a major pivot from v0.1 (see §14 changelog)
 **Author:** N. Goldblatt (with Claude)
 **Date:** 2026-07-03
-**Upstream:** Fork of [Hugging Face AI Sheets](https://github.com/huggingface/aisheets) (Apache 2.0)
+**Inspiration/upstream:** [Hugging Face AI Sheets](https://github.com/huggingface/aisheets) (Apache 2.0)
 
 ---
 
 ## 1. Summary
 
-Brain Cells is an open-source, AI-powered spreadsheet for building, enriching, and
-transforming datasets with no code. It is a fork of Hugging Face AI Sheets, rebranded
-and re-architected around two core product changes:
+Brain Cells is a **free, open-source, local-first AI spreadsheet** for building,
+enriching, and transforming datasets with no code. It runs entirely in the browser,
+is hosted as a static/serverless app on **Vercel**, and performs inference through
+**free LLM APIs** (GitHub Models, Groq, Google AI Studio, OpenRouter free models,
+Cerebras, and others catalogued in community-maintained GitHub registries), plus
+optional **fully on-device models via WebGPU**.
 
-1. **Hosted, multi-tenant web app with bring-your-own-key (BYOK) inference.** Users
-   sign in, paste their own API keys (OpenAI, Anthropic, Hugging Face, OpenRouter,
-   Google, local/Ollama, or any OpenAI-compatible endpoint), and all inference is
-   billed to *their* accounts. The host operates the app, not the models.
-2. **A leaner, more maintainable codebase.** The upstream stack (Qwik + Express +
-   TypeScript) works but carries maintainability risk. This PRD evaluates a
-   language/framework migration and proposes a phased path rather than a big-bang
-   rewrite (see §8).
+Three principles define the product:
 
-Self-hosting via Docker remains a first-class deployment mode.
+1. **Always free.** No paid inference, no subscriptions, no operator-billed model
+   usage. Users connect free-tier API keys (or use on-device models with no key at all).
+2. **Your data never leaves your machine** — except as prompts to the model provider
+   the user explicitly chose. All datasets, indexes, and settings live in the
+   browser's local storage (OPFS/IndexedDB). The Brain Cells server stores nothing.
+3. **No accounts.** There is no signup, no user database, no server-side sessions.
+   The browser itself is the identity: returning to the site on the same
+   browser/device resumes exactly where the user left off.
 
-## 2. Background: what we are forking
+## 2. The pivot from v0.1, and why it works
 
-AI Sheets is ~22k lines of TypeScript across 223 source files:
+v0.1 proposed a multi-tenant hosted app with server-side storage and BYOK paid
+providers. v0.2 inverts this: **zero server-side state, free-only inference,
+local-first data.**
 
-| Layer | Upstream implementation | Notes |
-|---|---|---|
-| Frontend | Qwik / QwikCity, Tailwind, qwik-ui | Niche framework; small hiring/contributor pool |
-| Server | Express (Node), server$ RPC-style calls | Thin; mostly orchestration and glue |
-| Dataset engine | DuckDB (`@duckdb/node-api`) + Apache Arrow | Native C++ core; does the heavy lifting |
-| App metadata | SQLite via Sequelize | Users, datasets, columns, processes |
-| Vector search | LanceDB + transformers.js embeddings | Powers source retrieval / RAG for cells |
-| Inference | `@huggingface/inference` (Inference Providers) + custom OpenAI-compatible endpoints | Single-tenant: one `HF_TOKEN` or one OAuth session |
-| Web search | Serper API + Playwright scraping | Optional, keyed by `SERPER_API_KEY` |
-| Auth | Hugging Face OAuth or static `HF_TOKEN` | HF-centric |
+This is not just a philosophy change — it resolves v0.1's hardest problems:
 
-Key insight for the rewrite discussion: **the performance-critical paths are already
-native code** (DuckDB, Arrow, Lance) or **network-bound** (LLM inference). The
-TypeScript layer is orchestration.
+| v0.1 problem | v0.2 resolution |
+|---|---|
+| Custody of user API keys (encryption, breach risk, trust) | Keys live only in the user's browser storage; the server never sees or stores them (stateless proxy at most) |
+| Multi-tenant data isolation, quotas, abuse | No server data → nothing to isolate, no storage costs to abuse |
+| Hosting costs for a free site | Static assets + occasional stateless edge functions ≈ free on Vercel |
+| GDPR/privacy obligations of hosting research data | We never possess user data |
+| Vercel has no persistent disk (upstream needs one for DuckDB/SQLite/LanceDB) | The data engine moves into the browser: **DuckDB-WASM** |
+
+The key enabler: **DuckDB — the exact engine AI Sheets uses on the server — ships an
+official WASM build** that runs in the browser and persists to the Origin Private
+File System (OPFS). Upstream also already uses transformers.js for embeddings, which
+runs in-browser too. The architecture ports conceptually almost 1:1; it just changes
+address from server to browser.
+
+**Consequence to be explicit about:** this is now a *rebuild inspired by AI Sheets*
+rather than a code-level fork. Upstream's Express server, Sequelize/SQLite metadata
+layer, server-side DuckDB bindings, and LanceDB integration are all obsolete in this
+architecture. What we reuse: the UX model (columns as prompts, validate-to-teach,
+regenerate), the prompt templates, the import/export formats, and the DuckDB data
+model. What we rewrite: essentially all runtime code, in a standard stack (§7).
 
 ## 3. Goals
 
-- **G1 — Rebrand:** Ship as "Brain Cells" with new identity, repo, and docs. Preserve
-  Apache 2.0 license and upstream attribution; remove Hugging Face trademarks/branding.
-- **G2 — BYOK:** Users supply their own provider keys. The app never bills inference to
-  the operator. Support multiple providers per user, per-column model selection.
-- **G3 — Hosted multi-tenancy:** One deployment serves many users with isolated data,
-  generic auth (not HF-only), and per-user resource limits.
-- **G4 — Maintainability:** Reduce framework risk and make the codebase approachable
-  for open-source contributors; establish a clean API boundary so components can be
-  replaced independently.
-- **G5 — Keep the magic:** Retain the core loop that makes AI Sheets good — import
-  data → describe a column in natural language → generate/validate cells → iterate on
-  prompts → export (CSV/Parquet/HF datasets).
+- **G1 — Free forever:** a user with no money and no existing accounts can build a
+  dataset. Worst case they create a free account at one provider (e.g., GitHub) or
+  run a model on-device.
+- **G2 — Local-first data:** datasets and indexes are stored in-browser, exportable
+  at any time as standard files (CSV/XLSX/Parquet). No server persistence, ever.
+- **G3 — Zero-friction resume:** reopening the site on the same browser restores all
+  sheets and settings with no login.
+- **G4 — Free-tier aggregation as a superpower:** free APIs have tight rate limits
+  (e.g., GitHub Models ~50–150 requests/day; Groq ~1,000/day). Brain Cells treats the
+  user's set of free providers as a **pool**, scheduling cell generation across them,
+  respecting each one's limits, and resuming long jobs across sessions.
+- **G5 — Standard, Vercel-native stack:** Next.js + React + TypeScript. No niche
+  frameworks (Qwik is dropped).
+- **G6 — Keep the magic:** import → describe a column in natural language →
+  generate/validate cells → iterate → export.
 
-## 4. Non-goals (v1)
+## 4. Non-goals
 
-- Operating our own inference or reselling model access (no markup billing, no pooled keys).
-- Real-time multi-user collaboration on a sheet (Google-Sheets-style cursors). Later.
-- A general-purpose spreadsheet (formulas, pivot tables). Brain Cells is a *dataset
-  builder*, not an Excel replacement.
-- Mobile apps.
-- Replacing DuckDB/Lance — the data engine stays.
+- Paid providers, billing, or operator-managed inference keys. (A user *can* paste a
+  paid OpenAI/Anthropic key into the generic OpenAI-compatible slot — we don't block
+  it — but the product is designed, documented, and curated around free tiers.)
+- Server-side storage of any user data, including "just metadata."
+- Cross-device sync in v1 (see §9 for the export/import escape hatch and a possible
+  user-owned sync later).
+- Accounts, profiles, or social features.
+- Real-time collaboration.
 
 ## 5. Target users
 
-1. **Researchers & academics** building labeled/synthetic datasets who have their own
-   API keys or institutional endpoints and can't send data through a third party's billing.
-2. **Data/ML practitioners** enriching CSVs (classification, extraction, cleaning,
-   translation) who want a UI instead of writing a pipeline script.
-3. **Educators & students** — free tool, own keys, easy classroom deployment.
-4. **Privacy-conscious teams** pointing the app at local models (Ollama, vLLM) or
-   internal OpenAI-compatible gateways.
+Same as v0.1 (researchers, students/educators, data practitioners, privacy-conscious
+users) — but sharpened: **people with no inference budget.** Classrooms are the
+canonical case: 30 students open a URL, each connects a free key (or uses on-device
+models), and everyone's data stays on their own laptop.
 
 ## 6. Product requirements
 
-### P0 — must ship in v1
+### P0 — v1
 
-**Rebrand**
-- R1. All UI, docs, Docker images, and package metadata renamed to Brain Cells.
-- R2. `NOTICE`/README attribution to Hugging Face AI Sheets per Apache 2.0.
+**Local-first data engine**
+- R1. DuckDB-WASM as the in-browser dataset engine; persistence via OPFS.
+- R2. Import: CSV/TSV/XLSX/Parquet via file picker or drag-drop; paste; blank sheet.
+  All parsing happens client-side.
+- R3. Export: CSV/XLSX/Parquet, generated client-side (no upload).
+- R4. Storage manager UI: list sheets, sizes, browser storage quota used, delete.
+- R5. **Durability warnings & backup:** clear messaging that data lives in this
+  browser; one-click "Download backup" (a single archive of all sheets + column
+  configs); import backup on any machine. The app prompts for backup before
+  destructive actions and requests `navigator.storage.persist()` to reduce eviction risk.
 
-**Authentication & tenancy**
-- R3. Generic auth: email magic link and/or GitHub/Google OAuth (HF OAuth becomes
-  optional, not required). Pluggable so self-hosters can run single-user mode with no auth.
-- R4. Per-user data isolation: datasets, DuckDB files, embeddings, and metadata are
-  scoped to the owning user. No cross-tenant reads.
-- R5. Per-user quotas configurable by the operator: max datasets, max rows, max
-  storage, max concurrent generation jobs.
+**Identity & resume (no accounts)**
+- R6. No signup/login. Sheets, keys, and preferences persist in browser storage
+  keyed to the origin; revisiting resumes automatically.
+- R7. All keys/settings stored client-side (localStorage/IndexedDB), never
+  transmitted to Brain Cells infrastructure except transiently inside a proxied
+  inference request (§8), never logged.
 
-**BYOK inference**
-- R6. Settings page where a user registers one or more provider credentials:
-  - OpenAI, Anthropic, Hugging Face Inference Providers, OpenRouter, Google (Gemini),
-    and **any OpenAI-compatible base URL + model name** (covers Ollama, vLLM, LM Studio,
-    Azure OpenAI, institutional gateways).
-- R7. Key security (see §7): keys encrypted at rest, never logged, never sent to the
-  browser after entry, redacted in errors/telemetry, revocable and rotatable by the user.
-- R8. Model picker per column lists models available from the user's registered
-  providers; provider adapters normalize chat-completion, streaming, and error shapes.
-- R9. Graceful degradation: with no key registered, the app still does import,
-  browse, manual edit, and export — inference features prompt the user to add a key.
-- R10. Web search enrichment is also BYOK (user's own Serper or compatible key);
-  disabled otherwise.
+**Free inference**
+- R8. **Provider registry:** a curated, machine-readable catalog of free LLM APIs —
+  provider, endpoint, models, rate limits (RPM/RPD/TPM), key-signup URL, CORS
+  support. Seeded from community GitHub lists (e.g., cheahjs/free-llm-api-resources
+  and successors); shipped with the app and refreshable at build time.
+- R9. **Guided key onboarding:** for each provider, a 2-minute walkthrough
+  ("Create a free GitHub token → paste here"), with instant key validation. Target
+  providers at launch: GitHub Models, Groq, Google AI Studio (Gemini), OpenRouter
+  (`:free` models), Cerebras, Hugging Face Inference (free tier), plus a generic
+  **OpenAI-compatible endpoint** slot (covers Ollama/vLLM/LM Studio on localhost — and
+  since the app runs in the user's browser, localhost endpoints work naturally).
+- R10. **Zero-key mode:** on-device inference via WebGPU (WebLLM and/or
+  transformers.js) for small models — no key, no network, fully private. Feature-
+  detected; offered as the default when no key is configured. Also used for
+  embeddings/semantic features.
+- R11. **Rate-limit-aware scheduler:** cell generation jobs run client-side, track
+  per-provider RPM/RPD budgets, spread work across all connected providers, back off
+  on 429s, persist queue state, and resume after tab close. UI shows remaining daily
+  budget per provider.
+- R12. Per-column model selection from the union of the user's connected providers
+  + on-device models.
 
-**Core loop (inherited, must not regress)**
-- R11. Import: CSV/TSV/XLSX/Parquet upload, paste, blank sheet; (P1: HF datasets,
-  Google Sheets).
-- R12. AI columns: natural-language column instructions, few-shot from validated
-  cells, prompt templates (mustache), per-column model/provider, concurrent cell
-  generation with configurable parallelism.
-- R13. Iteration: regenerate a cell/column, thumbs-up validation feeding examples,
-  edit prompts, view the exact prompt sent.
-- R14. Export: CSV/XLSX/Parquet download; (P1: push to HF Hub with the user's HF key).
+**Core loop (inherited from AI Sheets)**
+- R13. AI columns from natural-language instructions; prompt templates; few-shot
+  from user-validated cells; regenerate cell/column; inspect the exact prompt.
+- R14. Concurrent generation bounded by provider limits (R11), with progress and
+  cancel.
+
+**Deployment**
+- R15. Deploys on Vercel free tier: static app + minimal stateless edge functions.
+  `vercel deploy` (or the Deploy button) with zero required env vars.
+- R16. Also runs fully static (GitHub Pages / any static host) with the caveat that
+  non-CORS providers are unavailable without the proxy (§8).
 
 ### P1 — fast follow
 
-- R15. Dataset sharing: read-only share links; duplicate ("remix") a shared sheet.
-- R16. Push-to-Hub and import-from-Hub using the user's HF credential.
-- R17. Image generation columns via user's provider (upstream hardcodes HF for this).
-- R18. Operator dashboard: usage, storage, active jobs (no key material visible, ever).
-- R19. Prompt/pipeline export: download a sheet's column definitions as a config
-  (YAML) runnable by the existing batch scripts.
+- R17. Web-search enrichment columns (user's free Serper/Tavily-tier key; the
+  registry treats search APIs like model APIs).
+- R18. Push/pull datasets to Hugging Face Hub with the user's free HF token.
+- R19. Shareable *column recipes* (prompt + model config as a small JSON/YAML file
+  or URL fragment — no data included) so a teacher can hand students a pipeline.
+- R20. Registry auto-refresh from the community lists (daily build or client fetch),
+  with staleness indicators on rate-limit data.
 
 ### P2 — later
 
-- R20. Team workspaces (shared datasets, shared *named* keys with member-level permissions).
-- R21. Realtime collaboration.
-- R22. Plugin/adapter API for custom column transforms.
+- R21. Optional user-owned sync: encrypt-and-push app state to the *user's own*
+  GitHub repo/gist or Google Drive — cross-device continuity without us storing
+  anything. Fits the no-server principle.
+- R22. Image-generation columns where a free tier exists.
+- R23. PWA/offline packaging (app shell offline + on-device models = fully offline
+  dataset work).
 
-## 7. BYOK key handling — security requirements
+## 7. Architecture & stack
 
-This is the trust-defining feature of a hosted deployment; it gets its own section.
+```
+┌────────────────────────── Browser (all state lives here) ─────────────────────────┐
+│  Next.js/React UI ── virtualized grid (Glide Data Grid or TanStack Table+Virtual) │
+│  Generation scheduler (rate-limit budgets, queue, resume)                         │
+│  Provider adapters (OpenAI-compatible core + per-provider quirks)                 │
+│  DuckDB-WASM (datasets, SQL) ── OPFS persistence                                  │
+│  transformers.js / WebLLM (embeddings + zero-key generation, WebGPU)              │
+│  localStorage/IndexedDB (keys, prefs, column configs, job state)                  │
+└──────────────┬────────────────────────────────────────────┬───────────────────────┘
+               │ direct HTTPS (CORS-friendly providers)     │ only for non-CORS providers
+               ▼                                            ▼
+   Free LLM APIs (GitHub Models, Groq,          Vercel Edge Function: stateless
+   Gemini, OpenRouter, Cerebras, HF, …)         pass-through proxy — no storage, no logs
+```
 
-- **Server-side proxy model.** The browser never calls model providers directly and
-  never holds long-lived keys. All inference goes through the Brain Cells backend,
-  which attaches the user's key. (Direct-from-browser was considered — it avoids
-  custody entirely — but breaks on CORS for major providers, prevents server-side
-  generation jobs/retries, and leaks keys to browser extensions. Rejected for v1.)
-- **Encryption at rest:** provider keys encrypted with per-user data keys wrapped by
-  an operator master key (envelope encryption; master key from env/KMS). DB dumps
-  alone must not reveal keys.
-- **Write-only UI:** after entry, the UI shows only a label + last 4 characters.
-- **Redaction:** keys scrubbed from logs, error messages, and telemetry at the
-  transport layer, not by convention.
-- **Session option:** a "don't store — this session only" mode keeping the key in
-  server memory bound to the session, for users unwilling to persist keys.
-- **Deletion is deletion:** removing a key purges ciphertext immediately.
-- **Operator threat model documented** in SECURITY.md: a hosted operator *could*
-  technically read keys at inference time; we say so plainly and make self-hosting
-  the zero-trust answer.
+- **Framework:** Next.js (App Router) on Vercel — the most standard choice, first-class
+  Vercel support, and gives us the edge-function proxy and marketing/docs pages in one repo.
+- **Language:** TypeScript everywhere (per v0.1 analysis: the perf-critical engine is
+  DuckDB's WASM/C++, not our code; TS maximizes OSS contributors).
+- **Grid:** Glide Data Grid (canvas-based, proven to millions of rows) or TanStack
+  Table + Virtual — spike both in week 1.
+- **Heavy work off the main thread:** DuckDB-WASM and on-device models run in Web
+  Workers so the grid stays responsive.
+- **Server surface area:** ideally zero; realistically one stateless proxy route for
+  providers without CORS, which streams request/response through without persisting
+  or logging anything (enforced in code and stated in the privacy policy).
 
-## 8. Technology direction — the rewrite question
+## 8. Privacy & security model
 
-### 8.1 What "faster and easier to maintain" actually means here
+- **What leaves the browser:** only the prompt content (which may include cell data
+  the user chose to send) to the provider the user selected — the same trust decision
+  as using that provider directly. In zero-key/on-device mode, nothing leaves at all.
+- **Keys:** stored in browser storage; sent only to the chosen provider (directly, or
+  transiting the stateless proxy). Never persisted or logged server-side. Written
+  threat model in SECURITY.md, including the XSS/extension risk inherent to
+  browser-stored keys and our mitigations (strict CSP, no third-party scripts,
+  dependency auditing in CI).
+- **Telemetry:** none by default. If ever added, opt-in, anonymous, and never
+  including cell content or keys.
+- **The honest caveats, documented plainly:** (a) browser storage can be evicted or
+  cleared — hence R5's backup prompts; (b) "free tier" providers may train on or
+  retain inputs per their ToS — the registry surfaces each provider's data policy so
+  users can choose eyes-open; on-device mode is the escape hatch.
 
-Two different problems hide in that phrase, and they have different answers:
+## 9. Data durability & portability
 
-- **Runtime speed:** cell generation is bounded by LLM latency; dataset operations run
-  in DuckDB/Arrow/Lance (native C++/Rust). Rewriting the ~22k-line TypeScript
-  orchestration layer in Rust or Go would improve almost nothing a user can feel.
-- **Maintainability:** the real risk is **Qwik**, a niche frontend framework with a
-  small community, few experienced contributors, and an unusual resumability model
-  that makes onboarding hard. Secondary risks: Sequelize (dated ORM), RPC-style
-  `server$` calls that couple frontend and backend, thin test coverage.
+Local-first's weak spot is durability, so it's a first-class requirement, not a footnote:
 
-**Conclusion: this is a frontend-framework and architecture problem, not a backend
-language problem.** A big-bang rewrite of a working 22k-line app is the classic way
-to stall a fork before it ships.
+1. `navigator.storage.persist()` requested on first save.
+2. One-click full backup (archive of Parquet files + config JSON); drag-in restore.
+3. Prominent export on every sheet.
+4. (P2) user-owned encrypted sync to their GitHub/Drive.
+5. Clear UX copy: "Your data lives in this browser. We can't recover it — back it up."
 
-### 8.2 Options considered
+And the flip side is a marketing strength: *we cannot lose, sell, or leak your data,
+because we never have it.*
 
-| Option | Runtime speed gain | Maintainability gain | Cost/risk | Verdict |
-|---|---|---|---|---|
-| **A. Keep TS; migrate Qwik → React (Next.js or Vite+React), extract typed REST/WS API, Drizzle ORM** | ~none (already fine) | **High** — largest contributor pool of any stack; kills the Qwik risk; API boundary enables future swaps | Medium (frontend port; backend logic reused nearly as-is) | ✅ **Recommended** |
-| B. Full rewrite in Rust (Axum) + React | Marginal (I/O-bound) | Mixed — excellent Arrow/DuckDB/Lance fit (Lance is Rust-native), but small OSS contributor pool for app code | High — months before feature parity | Defer; revisit per-service (§8.3) |
-| C. Full rewrite in Go + React | Marginal | Mixed — simple language, but weak Arrow/DuckDB bindings and weak AI-SDK ecosystem vs TS/Python | High | ❌ Poor ecosystem fit |
-| D. Full rewrite in Python (FastAPI) + React | **Negative** (slower runtime, worse concurrency story than Node for this workload) | Good for data/ML contributors; duckdb/lancedb bindings are first-class | High, plus perf regression risk | ❌ Not "faster" |
-| E. Keep Qwik, BYOK only | none | none — Qwik risk compounds | Lowest short-term | ❌ Kicks the can |
-
-### 8.3 Recommended architecture direction
-
-1. **One language end-to-end: TypeScript.** Node 22 (or Bun, evaluated in Phase 2)
-   running a typed HTTP + WebSocket API. All upstream services (DuckDB, Lance,
-   inference adapters, websearch) port with minimal changes.
-2. **Frontend: React** — Vite + React + TanStack (Router/Query/Table/Virtual) +
-   Tailwind, or Next.js if we want SSR/marketing pages in-repo. Rationale: maximum
-   contributor familiarity for an OSS project; the table/virtualization ecosystem
-   (TanStack Table + Virtual, Glide Data Grid) is the best available for
-   spreadsheet UIs.
-3. **Hard API boundary** (`/api/v1`, OpenAPI-documented): the spreadsheet UI is just
-   an API client. This is what makes any *future* backend language swap (e.g., a Rust
-   generation-worker service if scale ever demands it) possible without touching the UI,
-   and it gives power users a scriptable API for free.
-4. **Replace Sequelize with Drizzle** (or Kysely) on SQLite/Postgres — typed, light,
-   maintained. SQLite default for self-host; Postgres option for hosted multi-tenant.
-5. **Provider adapter layer:** one interface (`generate`, `stream`, `listModels`,
-   `validateKey`) with adapters per provider; the OpenAI-compatible adapter is the
-   universal fallback. Consider Vercel AI SDK as the implementation base rather than
-   hand-rolling.
-
-### 8.4 What we deliberately keep
-
-DuckDB (dataset engine), Apache Arrow (interchange), LanceDB (vectors), Parquet
-(storage), the prompt-templating approach, and the batch scripts. These are the parts
-that are already fast and already correct.
-
-## 9. Rollout plan
+## 10. Rollout plan
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| **0. Fork & rebrand** (1–2 wks) | Rename, NOTICE/attribution, CI, Docker image, strip HF-only assumptions from config | Brain Cells self-hosts via one `docker run` with zero HF dependencies required |
-| **1. BYOK on current stack** (3–5 wks) | Provider adapter layer, key vault (§7), settings UI, generic auth, per-user isolation & quotas | A user can sign up on a hosted instance, add an OpenAI/Anthropic/HF/Ollama key, and run the full import→generate→export loop on their own billing |
-| **2. Re-platform** (6–10 wks, parallelizable after Phase 1 API work) | Extract `/api/v1`; port UI Qwik→React; Sequelize→Drizzle; Postgres option | Feature parity with Phase 1 on the new frontend; Qwik removed |
-| **3. Fast follows** | Sharing, push-to-Hub, image columns, operator dashboard (R15–R19) | — |
+| **0. Skeleton** (2 wks) | Next.js app on Vercel; DuckDB-WASM + OPFS; grid spike; CSV import/export | Import a 100k-row CSV, browse smoothly, export, survive a browser restart |
+| **1. Free inference MVP** (3–4 wks) | Provider registry + adapters (GitHub Models, Groq, Gemini, OpenRouter, generic OpenAI-compatible); guided key onboarding; AI columns with prompt loop; basic scheduler | A keyless new user connects a free provider and generates a 500-cell column within rate limits, resuming after tab close |
+| **2. Zero-key + polish** (3–4 wks) | WebLLM/transformers.js on-device mode; multi-provider scheduling; backup/restore; durability UX; docs | Full loop works with **no API key at all** on a WebGPU laptop; public demo launch |
+| **3. Fast follows** | R17–R20 (web search, HF Hub, recipes, registry auto-refresh) | — |
 
-Phases 0–1 ship user-visible value on the existing stack **before** any migration —
-if the rewrite stalls, we still have a working product.
+## 11. Success metrics
 
-## 10. Success metrics
+- Time from first visit → first generated cell: **< 3 min** with a free key, < 1 min in zero-key mode.
+- 100% of inference free at point of use; $0 operator inference spend by construction.
+- Vercel hosting cost for the demo site ≈ $0 (static + edge free tier).
+- 100k-row sheet interactive < 2s; grid scroll ≥ 55fps.
+- Zero server-side storage of user data — verifiable from the open-source code.
+- OSS health: ≥ 5 external contributors and ≥ 3 community-added provider adapters in 6 months.
 
-- Time-to-first-generated-cell for a new hosted user < 5 minutes (sign-up → key → cell).
-- ≥ 3 providers actively used across the user base within 60 days of launch.
-- Self-host setup (Docker) ≤ 2 commands, no required env vars for single-user mode.
-- Zero key-material incidents; keys never present in logs (verified by automated scan in CI).
-- OSS health: median first-response on issues < 1 week; ≥ 5 external contributors in 6 months.
-- Post-Phase-2: cold-load of a 100k-row sheet interactive < 2s (virtualized grid).
-
-## 11. Risks
+## 12. Risks
 
 | Risk | Mitigation |
 |---|---|
-| Rewrite stalls the fork (second-system effect) | Phases 0–1 ship on the existing stack; Phase 2 is behind a hard API boundary and can pause without breaking users |
-| Key custody breach on hosted instance | Envelope encryption, redaction at transport layer, session-only mode, documented threat model, self-host escape hatch |
-| Upstream (aisheets) keeps evolving; fork drifts | Decide early: hard fork (own roadmap) vs. tracking fork. Recommendation: **hard fork** — BYOK + multi-tenancy diverge too much to track |
-| Provider API churn | Thin adapters + OpenAI-compatible fallback; adapter conformance tests |
-| Multi-tenant DuckDB resource abuse (one user's 10M-row query starves others) | Per-user job queue, row/storage quotas (R5), worker process isolation in Phase 2 |
-| Trademark exposure | No "Hugging Face"/"AI Sheets" in branding; attribution only in NOTICE/README |
+| Free-tier limits are volatile (Groq already cut RPD ~14×) and get cut as fast as they appear | Registry-driven design: limits are data, not code; multi-provider pooling; on-device mode as the floor that can't be revoked |
+| Free-tier ToS may prohibit third-party app usage or aggressive use | Review ToS per launch provider; user brings their own key and is the API customer; document per-provider terms in the registry |
+| Browser storage eviction loses user work | §9: persist(), backup prompts, export-first UX |
+| CORS blocks browser-direct calls for some providers | Stateless Vercel proxy; prefer CORS-friendly providers in the registry |
+| WebGPU/on-device unavailable on low-end hardware | Feature-detect; free-key path remains; small CPU models via transformers.js as last resort |
+| DuckDB-WASM limits (memory ceiling, OPFS quirks) vs. server DuckDB | Spike in Phase 0 with 1M-row datasets; document practical size limits honestly |
+| Divergence from upstream means no code reuse | Accepted: we reuse UX/prompts/data model; the rewrite is the point (standard stack) |
+| Rate-limit scheduler complexity | Ship single-provider first (Phase 1), pool in Phase 2 |
 
-## 12. Licensing & attribution
+## 13. Licensing & attribution
 
-- Upstream is **Apache 2.0** — forking, renaming, and rebranding are permitted.
-- Obligations: retain the LICENSE, add a `NOTICE` file stating the project is derived
-  from Hugging Face AI Sheets, and mark modified files as changed (a repo-level
-  statement + git history satisfies this in practice).
-- Brain Cells remains Apache 2.0 (recommended — least friction for adoption and for
-  merging any upstream code later).
+Unchanged from v0.1: Apache 2.0, NOTICE crediting Hugging Face AI Sheets (for the
+concept, UX model, and any ported prompt/template code), no HF branding.
 
-## 13. Open questions (for discussion)
+## 14. Changelog
 
-1. **Hard fork vs. tracking fork?** (PRD assumes hard fork.)
-2. ~~**Hosted offering scope**~~ **DECIDED (2026-07-03): "deploy your own" is the
-   primary story; we also run a free public demo site.** Implications: docs and
-   Docker/one-click deploy paths are first-class deliverables; the demo site needs
-   tight per-user quotas (R5) and possibly ephemeral data retention to stay
-   affordable — since inference is BYOK, the demo's only real costs are storage and
-   compute for DuckDB jobs.
-3. **Phase 2 frontend:** Vite+React SPA (simpler) vs. Next.js (SSR, but heavier)?
-4. **Bun vs. Node** for the Phase 2 server — real gains vs. compatibility risk
-   (duckdb/lance native modules)?
-5. **Postgres from day one** for the hosted instance, or SQLite until it hurts?
-6. **Anthropic/OpenAI usage policies:** confirm BYOK proxying complies with provider
-   ToS (it generally does — the user is the API customer — but document it).
-7. **Name check:** "Brain Cells" trademark/domain availability.
+- **v0.2 (2026-07-03):** Pivot per product direction: free-only inference via
+  community-catalogued free LLM APIs + on-device WebGPU models; local-first browser
+  storage (DuckDB-WASM/OPFS); no accounts/no server storage; Vercel + Next.js;
+  Qwik and the v0.1 multi-tenant/BYOK-paid architecture dropped.
+- **v0.1 (2026-07-03):** Initial draft: hosted multi-tenant BYOK fork on existing
+  TS stack, phased Qwik→React migration.
+
+## 15. Open questions (for discussion)
+
+1. **"Free LLM APIs built on GitHub" — scope check:** the design assumes this means
+   (a) GitHub Models (`models.github.ai`, free with a GitHub token) **and** (b) the
+   free providers catalogued in community GitHub registries (Groq, Gemini, OpenRouter
+   free, Cerebras, …). Confirm, or narrow to GitHub Models only.
+2. **Is a "free key in 2 minutes" onboarding acceptable** as the primary path?
+   (Truly keyless *hosted* inference doesn't reliably exist; keyless = on-device mode.)
+3. **Grid choice:** Glide Data Grid vs. TanStack — decide via Phase 0 spike.
+4. **Demo-site proxy abuse:** the stateless proxy forwards user keys but still costs
+   Vercel invocations; is a simple per-IP throttle acceptable?
+5. **Cookie vs. storage nuance:** "cookie grants access to where they left off" is
+   implemented as origin-bound browser storage (no cookie needed, nothing server-side).
+   Cross-device resume requires P2 user-owned sync — is same-device resume OK for v1?
+6. **Name/domain check** for "Brain Cells" (braincells.dev? getbraincells.com?).
