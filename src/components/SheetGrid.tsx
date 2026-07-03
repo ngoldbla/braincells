@@ -12,7 +12,13 @@ import {
 } from '@glideapps/glide-data-grid';
 import '@glideapps/glide-data-grid/dist/index.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getRows, setColumnWidth, updateCell } from '@/lib/duckdb/engine';
+import {
+  getRows,
+  getValidatedRowIds,
+  setCellValidated,
+  setColumnWidth,
+  updateCell,
+} from '@/lib/duckdb/engine';
 import type { CellValue, ColumnInfo, ColumnMeta, RowPage } from '@/lib/duckdb/types';
 
 /** Rows fetched from DuckDB per request while scrolling. */
@@ -24,6 +30,19 @@ interface HeaderMenu {
   columnIndex: number;
   bounds: Rectangle;
 }
+
+interface CellMenu {
+  columnIndex: number;
+  rowIndex: number;
+  bounds: Rectangle;
+}
+
+/** Cell tint for user-validated cells: the app's mint, at grid subtlety. */
+const VALIDATED_CELL_THEME = {
+  bgCell: '#eaf5f0',
+  bgCellMedium: '#dfefe7',
+  textDark: '#0a2e0e',
+};
 
 /**
  * Glide theme matched to the design tokens in globals.css: hairline grid
@@ -73,9 +92,13 @@ export function SheetGrid({
   onNotice: (message: string) => void;
 }) {
   const gridRef = useRef<DataEditorRef>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const pagesRef = useRef(new Map<number, RowPage>());
   const inFlightRef = useRef(new Set<number>());
   const [menu, setMenu] = useState<HeaderMenu | null>(null);
+  const [cellMenu, setCellMenu] = useState<CellMenu | null>(null);
+  // column name -> row ids the user marked as correct (validate-to-teach).
+  const [validations, setValidations] = useState<Map<string, Set<number>>>(new Map());
 
   // Reset the cache when the sheet or its schema changes; the prop change
   // itself triggers a repaint.
@@ -101,6 +124,23 @@ export function SheetGrid({
     () => new Set(columnMeta.filter((m) => m.kind === 'ai').map((m) => m.name)),
     [columnMeta],
   );
+
+  // Validated cells only exist for AI columns; (re)load them per column.
+  useEffect(() => {
+    let stale = false;
+    (async () => {
+      const next = new Map<string, Set<number>>();
+      for (const name of aiColumns) {
+        next.set(name, new Set(await getValidatedRowIds(sheetId, name)));
+      }
+      if (!stale) setValidations(next);
+    })().catch(() => {
+      // Validation display is cosmetic here; generation reads its own copy.
+    });
+    return () => {
+      stale = true;
+    };
+  }, [sheetId, aiColumns]);
 
   const gridColumns = useMemo<GridColumn[]>(
     () =>
@@ -185,24 +225,48 @@ export function SheetGrid({
     [loadPage],
   );
 
-  const getCellContent = useCallback((cell: Item): GridCell => {
-    const [col, row] = cell;
-    const page = pagesRef.current.get(Math.floor(row / PAGE_SIZE));
-    const value: CellValue | undefined = page?.rows[row % PAGE_SIZE]?.[col];
-    if (page === undefined || value === undefined) {
+  const getCellContent = useCallback(
+    (cell: Item): GridCell => {
+      const [col, row] = cell;
+      const page = pagesRef.current.get(Math.floor(row / PAGE_SIZE));
+      const value: CellValue | undefined = page?.rows[row % PAGE_SIZE]?.[col];
+      if (page === undefined || value === undefined) {
+        return {
+          kind: GridCellKind.Loading,
+          allowOverlay: false,
+        };
+      }
+      const rowId = page.rowIds[row % PAGE_SIZE];
+      const column = columnNames[col];
+      const validated =
+        rowId !== undefined &&
+        column !== undefined &&
+        (validations.get(column)?.has(rowId) ?? false);
+      const display = value === null ? '' : String(value);
       return {
-        kind: GridCellKind.Loading,
-        allowOverlay: false,
+        kind: GridCellKind.Text,
+        data: display,
+        displayData: display,
+        allowOverlay: true,
+        ...(validated ? { themeOverride: VALIDATED_CELL_THEME } : {}),
       };
-    }
-    const display = value === null ? '' : String(value);
-    return {
-      kind: GridCellKind.Text,
-      data: display,
-      displayData: display,
-      allowOverlay: true,
-    };
-  }, []);
+    },
+    [columnNames, validations],
+  );
+
+  const setLocalValidation = useCallback(
+    (column: string, rowId: number, validated: boolean) => {
+      setValidations((prev) => {
+        const next = new Map(prev);
+        const set = new Set(next.get(column) ?? []);
+        if (validated) set.add(rowId);
+        else set.delete(rowId);
+        next.set(column, set);
+        return next;
+      });
+    },
+    [],
+  );
 
   const onCellEdited = useCallback(
     (cell: Item, newValue: EditableGridCell) => {
@@ -225,6 +289,25 @@ export function SheetGrid({
               `Column "${promotedColumn}" was converted to text to accept this value.`,
             );
           }
+          // A hand-written value in an AI column is ground truth: validate it
+          // so regeneration keeps it and future prompts learn from it
+          // (validate-to-teach). Clearing the cell clears the validation.
+          if (!aiColumns.has(column.name)) return;
+          const wasValidated = validations.get(column.name)?.has(rowId) ?? false;
+          if (value !== null && !wasValidated) {
+            setCellValidated(sheetId, column.name, rowId, true)
+              .then(() => {
+                setLocalValidation(column.name, rowId, true);
+                onNotice(
+                  `Your edit in "${column.name}" was marked correct — it now teaches future generations. Right-click the cell to unmark.`,
+                );
+              })
+              .catch(() => {});
+          } else if (value === null && wasValidated) {
+            setCellValidated(sheetId, column.name, rowId, false)
+              .then(() => setLocalValidation(column.name, rowId, false))
+              .catch(() => {});
+          }
         })
         .catch((err) => {
           // The write didn't persist: roll the optimistic update back so the
@@ -236,12 +319,78 @@ export function SheetGrid({
           );
         });
     },
-    [sheetId, columns, onError, onNotice],
+    [sheetId, columns, aiColumns, validations, setLocalValidation, onError, onNotice],
   );
 
-  const onHeaderMenuClick = useCallback((col: number, bounds: Rectangle) => {
-    setMenu({ columnIndex: col, bounds });
+  // Glide reports bounds in viewport coordinates; the menus are positioned
+  // absolutely inside the grid's container, so translate before storing.
+  const toLocalBounds = useCallback((bounds: Rectangle): Rectangle => {
+    const host = containerRef.current?.getBoundingClientRect();
+    return host ? { ...bounds, x: bounds.x - host.x, y: bounds.y - host.y } : bounds;
   }, []);
+
+  const onHeaderMenuClick = useCallback(
+    (col: number, bounds: Rectangle) => {
+      setMenu({ columnIndex: col, bounds: toLocalBounds(bounds) });
+    },
+    [toLocalBounds],
+  );
+
+  // Right-clicking a cell in an AI column offers validate-to-teach; other
+  // columns keep the browser's default context menu.
+  const onCellContextMenu = useCallback(
+    (cell: Item, event: { bounds: Rectangle; preventDefault: () => void }) => {
+      const [col, row] = cell;
+      const column = columns[col];
+      if (!column || !aiColumns.has(column.name)) return;
+      event.preventDefault();
+      setCellMenu({
+        columnIndex: col,
+        rowIndex: row,
+        bounds: toLocalBounds(event.bounds),
+      });
+    },
+    [columns, aiColumns, toLocalBounds],
+  );
+
+  const cellMenuState = useMemo(() => {
+    if (!cellMenu) return null;
+    const column = columns[cellMenu.columnIndex];
+    const page = pagesRef.current.get(Math.floor(cellMenu.rowIndex / PAGE_SIZE));
+    const rowId = page?.rowIds[cellMenu.rowIndex % PAGE_SIZE];
+    const value = page?.rows[cellMenu.rowIndex % PAGE_SIZE]?.[cellMenu.columnIndex];
+    if (!column || rowId === undefined) return null;
+    return {
+      column: column.name,
+      rowId,
+      hasValue: value !== null && value !== undefined && value !== '',
+      validated: validations.get(column.name)?.has(rowId) ?? false,
+      bounds: cellMenu.bounds,
+    };
+  }, [cellMenu, columns, validations]);
+
+  const toggleValidated = useCallback(
+    (column: string, rowId: number, validated: boolean) => {
+      setCellMenu(null);
+      setCellValidated(sheetId, column, rowId, validated)
+        .then(() => {
+          setLocalValidation(column, rowId, validated);
+          onNotice(
+            validated
+              ? `Marked as correct — this cell now teaches future generations of "${column}" and won't be regenerated.`
+              : `Validation removed — this cell can be regenerated again.`,
+          );
+        })
+        .catch((err) =>
+          onError(
+            `Could not save the validation: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          ),
+        );
+    },
+    [sheetId, setLocalValidation, onNotice, onError],
+  );
 
   const menuColumn = menu === null ? undefined : columns[menu.columnIndex];
 
@@ -259,7 +408,7 @@ export function SheetGrid({
   );
 
   return (
-    <div className="relative h-full w-full">
+    <div ref={containerRef} className="relative h-full w-full">
       <DataEditor
         ref={gridRef}
         theme={theme}
@@ -274,12 +423,55 @@ export function SheetGrid({
         onColumnResize={onColumnResize}
         onColumnResizeEnd={onColumnResizeEnd}
         onHeaderMenuClick={onHeaderMenuClick}
+        onCellContextMenu={onCellContextMenu}
         getCellsForSelection={true}
         smoothScrollX
         smoothScrollY
         overscrollX={0}
         overscrollY={0}
       />
+      {cellMenuState && (
+        <>
+          <button
+            aria-label="Close cell menu"
+            className="fixed inset-0 z-40 cursor-default"
+            onClick={() => setCellMenu(null)}
+          />
+          <div
+            className="absolute z-50 w-64 rounded-md border border-hairline bg-canvas py-1 shadow-sm"
+            style={{
+              left: cellMenuState.bounds.x,
+              top: cellMenuState.bounds.y + cellMenuState.bounds.height,
+            }}
+          >
+            {cellMenuState.validated ? (
+              <button
+                className="block w-full px-4 py-1.5 text-left text-sm text-body active:bg-surface-strong"
+                onClick={() =>
+                  toggleValidated(cellMenuState.column, cellMenuState.rowId, false)
+                }
+              >
+                Remove validation
+              </button>
+            ) : (
+              <button
+                className="block w-full px-4 py-1.5 text-left text-sm text-body active:bg-surface-strong disabled:opacity-50"
+                disabled={!cellMenuState.hasValue}
+                title={
+                  cellMenuState.hasValue
+                    ? undefined
+                    : 'Only a filled cell can be a teaching example'
+                }
+                onClick={() =>
+                  toggleValidated(cellMenuState.column, cellMenuState.rowId, true)
+                }
+              >
+                ✓ Mark as correct example
+              </button>
+            )}
+          </div>
+        </>
+      )}
       {menu && menuColumn && (
         <>
           <button

@@ -106,6 +106,27 @@ await page.addInitScript(() => {
   globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
 });
 
+// Stub the on-device engine through its injection point: no WebGPU or
+// gigabyte weight download in CI, but the full zero-key product flow runs.
+// Answers use the same deterministic echo scheme as the OpenRouter mock,
+// under a 'local:' prefix so the two paths can't be confused.
+await page.addInitScript(() => {
+  globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+    onProgress('preparing on-device model — 100%');
+    return {
+      complete: async ({ prompt }) => {
+        const rowsMatch = prompt.match(/# Rows\n(\[.*\])\s*$/s);
+        if (rowsMatch) {
+          return JSON.stringify(
+            JSON.parse(rowsMatch[1]).map((row) => `local:${row.col_a ?? '?'}`),
+          );
+        }
+        return 'local:single';
+      },
+    };
+  };
+});
+
 // 1. Home page + engine boot
 try {
   await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
@@ -294,6 +315,9 @@ try {
 }
 
 // 8. OpenRouter PKCE round-trip, fully mocked
+// User messages sent to the mocked completions endpoint, oldest first — the
+// validate-to-teach check asserts few-shot examples appear in the prompt.
+const capturedPrompts = [];
 try {
   let sawChallenge = null;
   await context.route('https://openrouter.ai/**', async (route) => {
@@ -336,6 +360,7 @@ try {
       const req = route.request().postDataJSON();
       const userMsg =
         [...(req.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ?? '';
+      capturedPrompts.push(userMsg);
       const rowsMatch = userMsg.match(/# Rows\n(\[.*\])\s*$/s);
       const content = rowsMatch
         ? JSON.stringify(
@@ -426,6 +451,163 @@ try {
   ok(`request budget recorded (${budget.used} used of ${budget.limit})`);
 } catch (e) {
   fail('AI column generation', e.message);
+}
+
+// 10. Validate-to-teach: validated cells survive regeneration and become
+// few-shot examples in the prompt
+try {
+  // Still on the tiny sheet (3 rows; columns col_a, col_b, echo at 160px
+  // each behind a 32px row marker; 36px header, 34px rows). Banners above
+  // the grid shift the canvas, so re-measure it before every raw click.
+  const freshBox = () => page.locator('canvas').first().boundingBox();
+  const colX = (box, i) => box.x + 32 + i * 160 + 80; // center of data column i
+  const rowY = (box, i) => box.y + 36 + i * 34 + 17; // center of data row i
+
+  // Hand-editing an AI cell validates it automatically.
+  let box = await freshBox();
+  await page.mouse.dblclick(colX(box, 2), rowY(box, 1));
+  await page.waitForTimeout(600);
+  await page.keyboard.type('MANUAL_TRUTH', { delay: 25 });
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('text=was marked correct', { timeout: 15000 });
+  ok('editing an AI-column cell auto-validates it');
+  await page.click('button:has-text("Dismiss")');
+
+  // Right-click → "Mark as correct example" validates without editing.
+  box = await freshBox();
+  await page.mouse.click(colX(box, 2), rowY(box, 2), { button: 'right' });
+  await page.click('button:has-text("Mark as correct example")');
+  await page.waitForSelector('text=Marked as correct', { timeout: 15000 });
+  ok('cell context menu marks a generated cell as a correct example');
+  await page.click('button:has-text("Dismiss")');
+
+  // Regenerate the whole column with overwrite: the two validated cells
+  // must be skipped, and the prompt must carry them as few-shot examples.
+  box = await freshBox();
+  await page.mouse.click(box.x + 32 + 3 * 160 - 15, box.y + 18); // echo header menu
+  await page.click('button:has-text("Edit AI column")');
+  await page.check('input[type="checkbox"]');
+  await page.click('button:has-text("Save & generate")');
+  await page.waitForSelector('text=1 cell generated', { timeout: 60000 });
+  ok('overwrite regeneration only touched the one unvalidated cell');
+
+  const lastPrompt = capturedPrompts.at(-1) ?? '';
+  if (!lastPrompt.includes('# Example 1') || !lastPrompt.includes('MANUAL_TRUTH')) {
+    throw new Error(`prompt lacks validated examples: ${lastPrompt.slice(0, 300)}`);
+  }
+  ok('validated cells were sent as few-shot examples in the prompt');
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    page.click('button:has-text("csv")'),
+  ]);
+  const csv = fs.readFileSync(await download.path(), 'utf8');
+  if (!csv.includes('MANUAL_TRUTH') || !csv.includes('echo:z')) {
+    throw new Error('validated cell values were regenerated away');
+  }
+  if (csv.includes('echo:x')) {
+    throw new Error('unvalidated cell was not regenerated');
+  }
+  ok('validated cells kept their values; the unvalidated one was regenerated');
+} catch (e) {
+  fail('validate-to-teach', e.message);
+}
+
+// 11. Persistent job queue: an interrupted run auto-resumes on reopen
+try {
+  // Exhaust today's budget so the next run stops before its first request,
+  // leaving the job queued — the same state a closed tab leaves behind.
+  await page.evaluate(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    localStorage.setItem(
+      'braincells.openrouter.budget',
+      JSON.stringify({ date: today, used: 50, limit: 50 }),
+    );
+  });
+  await page.click('button:has-text("AI column")');
+  await page.fill('input[placeholder="sentiment"]', 'resume_col');
+  await page.fill('textarea', 'Echo {{col_a}} again.');
+  await page.selectOption('select[aria-label="Model"]', 'mock/mock-model:free');
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=resumes on its own', { timeout: 60000 });
+  ok('generation stopped on an exhausted budget with the job left queued');
+
+  // Budget is back (a new day, in real life): reopening the sheet resumes
+  // the queued job with no Generate click.
+  await page.evaluate(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    localStorage.setItem(
+      'braincells.openrouter.budget',
+      JSON.stringify({ date: today, used: 0, limit: 50 }),
+    );
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('text=3 cells generated', { timeout: 60000 });
+  ok('queued job auto-resumed on reopen and filled every cell');
+
+  // The job is done now; another reload must not regenerate anything.
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('canvas', { timeout: 60000 });
+  await page.waitForTimeout(3000);
+  const idleText = await page.evaluate(() => document.body.innerText);
+  if (idleText.includes('cells generated') || idleText.includes('Generating')) {
+    throw new Error('a completed job ran again on reload');
+  }
+  ok('completed job stays done — no spurious regeneration on reload');
+} catch (e) {
+  fail('job queue auto-resume', e.message);
+}
+
+// 12. Zero-key on-device generation (WebLLM path, engine stubbed)
+try {
+  // Disconnect OpenRouter: the on-device path must work with no key at all.
+  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+  await page.click('button:has-text("Disconnect")');
+  await page.waitForSelector('button:has-text("Connect OpenRouter")', {
+    timeout: 10000,
+  });
+
+  await page.click('a:has-text("tiny")');
+  await page.waitForSelector('canvas', { timeout: 30000 });
+  const promptsBefore = capturedPrompts.length;
+
+  await page.click('button:has-text("AI column")');
+  await page.waitForSelector('optgroup[label*="On this device"]', {
+    state: 'attached',
+    timeout: 10000,
+  });
+  await page.waitForSelector('text=on-device models still work', { timeout: 10000 });
+  ok('AI column dialog offers on-device models with no key connected');
+
+  await page.fill('input[placeholder="sentiment"]', 'ondevice');
+  await page.fill('textarea', 'Echo {{col_a}} locally.');
+  await page.selectOption(
+    'select[aria-label="Model"]',
+    'local/Llama-3.2-1B-Instruct-q4f16_1-MLC',
+  );
+  // Local models default to single-row requests; use a batch to exercise
+  // the batched prompt against the stubbed engine.
+  await page.selectOption('label:has-text("Rows per request") select', '20');
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=3 cells generated', { timeout: 60000 });
+  ok('on-device model generated all cells with no key');
+
+  if (capturedPrompts.length !== promptsBefore) {
+    throw new Error('on-device generation sent requests to openrouter.ai');
+  }
+  ok('no network requests left the browser during on-device generation');
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    page.click('button:has-text("csv")'),
+  ]);
+  const csv = fs.readFileSync(await download.path(), 'utf8');
+  for (const expected of ['local:x', 'local:y', 'local:z']) {
+    if (!csv.includes(expected)) throw new Error(`CSV export missing "${expected}"`);
+  }
+  ok('on-device results persisted and present in the CSV export');
+} catch (e) {
+  fail('zero-key on-device generation', e.message);
 }
 
 // --- teardown & summary -----------------------------------------------------

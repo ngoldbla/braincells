@@ -23,6 +23,7 @@
   "dependencies": {
     "@duckdb/duckdb-wasm": "1.32.0",
     "@glideapps/glide-data-grid": "6.0.4-alpha24",
+    "@mlc-ai/web-llm": "^0.2.84",
     "apache-arrow": "^17.0.0",
     "fflate": "^0.8.3",
     "next": "^16.2.10",

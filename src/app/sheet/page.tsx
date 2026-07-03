@@ -6,11 +6,15 @@ import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { type AIColumnConfig, AIColumnDialog } from '@/components/AIColumnDialog';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
+import { getBudget, remaining } from '@/lib/ai/budget';
 import {
   type GenerateProgress,
   type GenerateResult,
   generateColumn,
+  type StopReason,
 } from '@/lib/ai/generate';
+import { isLocalModel } from '@/lib/ai/local';
+import { createProvider } from '@/lib/ai/provider';
 import {
   addColumn,
   appendRows,
@@ -18,13 +22,22 @@ import {
   exportSheet,
   getColumnMeta,
   getColumns,
+  getJobs,
   getRowCount,
   getSheet,
   renameColumn,
   renameSheet,
   setColumnConfig,
+  setJobStatus,
+  upsertJob,
 } from '@/lib/duckdb/engine';
-import type { ColumnInfo, ColumnMeta, ExportFormat, SheetMeta } from '@/lib/duckdb/types';
+import type {
+  ColumnInfo,
+  ColumnMeta,
+  ExportFormat,
+  JobStatus,
+  SheetMeta,
+} from '@/lib/duckdb/types';
 import { downloadBytes, formatCount } from '@/lib/format';
 import { getStoredKey } from '@/lib/openrouter/connection';
 
@@ -63,6 +76,7 @@ function SheetView() {
     progress: GenerateProgress | null;
   } | null>(null);
   const aiStopRef = useRef(false);
+  const autoResumedRef = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!sheetId) return;
@@ -116,16 +130,32 @@ function SheetView() {
       case 'cancelled':
         return `${base} before you stopped it. Generate again to continue.`;
       case 'budget-exhausted':
-        return `${base}; today's free request budget is used up. Generate again tomorrow to continue — already-filled cells are kept.`;
+        return `${base}; today's free request budget is used up. Reopen this sheet after the budget resets and generation resumes on its own.`;
       case 'too-many-failures':
         return `${base}, then stopped after repeated request failures. ${result.notes.at(-1) ?? ''}`;
     }
   };
 
-  const startGeneration = async (config: AIColumnConfig, isNew: boolean) => {
+  /**
+   * How a run's outcome persists in the job queue: only exhausting the daily
+   * budget (or closing the tab, which leaves the row untouched) keeps a job
+   * 'queued' for auto-resume — an explicit stop or repeated failures should
+   * wait for the user.
+   */
+  const jobStatusFor = (reason: StopReason): JobStatus => {
+    if (reason === 'complete') return 'done';
+    if (reason === 'budget-exhausted') return 'queued';
+    return 'stopped';
+  };
+
+  const startGeneration = async (
+    config: AIColumnConfig,
+    isNew: boolean,
+    resumed = false,
+  ) => {
     if (!sheetId) return;
     const apiKey = getStoredKey();
-    if (!apiKey) {
+    if (!apiKey && !isLocalModel(config.model)) {
       setBanner({ kind: 'error', text: 'Connect OpenRouter before generating.' });
       return;
     }
@@ -134,29 +164,38 @@ function SheetView() {
     setAiJob({ column: config.column, progress: null });
     try {
       if (isNew) await addColumn(sheetId, config.column);
-      await setColumnConfig(sheetId, config.column, {
-        kind: 'ai',
-        prompt: config.template,
-        model: config.model,
+      if (!resumed) {
+        await setColumnConfig(sheetId, config.column, {
+          kind: 'ai',
+          prompt: config.template,
+          model: config.model,
+        });
+      }
+      await upsertJob(sheetId, {
+        column: config.column,
+        status: 'queued',
+        batchSize: config.batchSize,
       });
       await refresh();
       const result = await generateColumn({
         sheetId,
         column: config.column,
         template: config.template,
-        model: config.model,
-        apiKey,
+        provider: createProvider(config.model, apiKey),
         batchSize: config.batchSize,
         overwrite: config.overwrite,
         shouldStop: () => aiStopRef.current,
         onProgress: (progress) => setAiJob({ column: config.column, progress }),
       });
+      await setJobStatus(sheetId, config.column, jobStatusFor(result.reason));
       setBanner({
         kind: result.reason === 'too-many-failures' ? 'error' : 'info',
         text: describeResult(config.column, result),
       });
       if (result.notes.length > 0) console.warn('AI column notes:', result.notes);
     } catch (err) {
+      // An unexpected failure shouldn't retry itself on every reopen.
+      await setJobStatus(sheetId, config.column, 'stopped').catch(() => {});
       setBanner({
         kind: 'error',
         text: `AI column "${config.column}" failed: ${
@@ -168,6 +207,68 @@ function SheetView() {
       await refresh();
     }
   };
+
+  // Auto-resume (PRD R11d): a job still 'queued' when the sheet opens was
+  // interrupted — tab closed mid-run, or the daily budget ran out — so pick
+  // it back up without a click, as long as a key and budget are available.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one resume pass per mount
+  useEffect(() => {
+    if (!sheetId || autoResumedRef.current) return;
+    autoResumedRef.current = true;
+    (async () => {
+      const queued = (await getJobs(sheetId)).filter((j) => j.status === 'queued');
+      if (!queued.length) return;
+      const metaList = await getColumnMeta(sheetId);
+      const paused: string[] = [];
+      for (const job of queued) {
+        if (aiStopRef.current) break; // the user stopped a resumed run
+        const config = metaList.find(
+          (c) => c.name === job.column && c.kind === 'ai' && c.prompt && c.model,
+        );
+        if (!config?.prompt || !config.model) {
+          // The column's AI configuration is gone; nothing to resume.
+          await setJobStatus(sheetId, job.column, 'stopped');
+          continue;
+        }
+        // On-device jobs always resume; OpenRouter jobs need a key and
+        // budget, and stay queued for a later reopen otherwise.
+        if (!isLocalModel(config.model)) {
+          if (!getStoredKey()) {
+            paused.push(`"${job.column}" (connect OpenRouter to resume)`);
+            continue;
+          }
+          if (remaining(getBudget()) <= 0) {
+            paused.push(`"${job.column}" (today's free request budget is used up)`);
+            continue;
+          }
+        }
+        await startGeneration(
+          {
+            column: job.column,
+            template: config.prompt,
+            model: config.model,
+            batchSize: job.batchSize,
+            overwrite: false,
+          },
+          false,
+          true,
+        );
+      }
+      if (paused.length) {
+        setBanner({
+          kind: 'info',
+          text: `Unfinished generation is paused: ${paused.join(', ')}. It resumes when you reopen this sheet.`,
+        });
+      }
+    })().catch((err) => {
+      setBanner({
+        kind: 'error',
+        text: `Could not resume generation: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      });
+    });
+  }, [sheetId]);
 
   if (!sheetId) {
     return (
@@ -251,10 +352,13 @@ function SheetView() {
           <span>
             ✨ Generating &quot;{aiJob.column}&quot;
             {aiJob.progress &&
-              ` — ${aiJob.progress.generated}/${aiJob.progress.target} cells (${aiJob.progress.activity}) · ${Math.max(
-                0,
-                aiJob.progress.budgetLimit - aiJob.progress.budgetUsed,
-              )} of ${aiJob.progress.budgetLimit} free requests left today`}
+              ` — ${aiJob.progress.generated}/${aiJob.progress.target} cells (${aiJob.progress.activity})` +
+                (aiJob.progress.budgetLimit === null || aiJob.progress.budgetUsed === null
+                  ? ' · running on this device'
+                  : ` · ${Math.max(
+                      0,
+                      aiJob.progress.budgetLimit - aiJob.progress.budgetUsed,
+                    )} of ${aiJob.progress.budgetLimit} free requests left today`)}
           </span>
           <button
             className="shrink-0 font-medium underline"

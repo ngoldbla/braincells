@@ -3,17 +3,20 @@
  * sheet as Parquet plus a manifest, generated and parsed fully client-side.
  */
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import type { ColumnMeta } from './duckdb/types';
+import type { ColumnMeta, ColumnValidations, GenerationJob } from './duckdb/types';
 
 /**
  * Version history:
  * - 1: manifest with id/name/file per sheet.
  * - 2: adds per-sheet createdAt/updatedAt and column metadata (widths, AI
  *      column prompts/models) so restores keep them.
+ * - 3: adds generation queue state (jobs) and validated cells, so an
+ *      interrupted run resumes — and teaching examples survive — on the
+ *      machine you restore to.
  * Parsing accepts any version ≤ BACKUP_VERSION; older manifests simply lack
  * the optional fields.
  */
-export const BACKUP_VERSION = 2;
+export const BACKUP_VERSION = 3;
 export const MANIFEST_NAME = 'manifest.json';
 
 export interface BackupManifestSheet {
@@ -23,6 +26,8 @@ export interface BackupManifestSheet {
   createdAt?: string;
   updatedAt?: string;
   columns?: ColumnMeta[];
+  jobs?: GenerationJob[];
+  validations?: ColumnValidations[];
 }
 
 export interface BackupManifest {
@@ -39,6 +44,8 @@ export interface BackupEntry {
   createdAt?: string;
   updatedAt?: string;
   columns?: ColumnMeta[];
+  jobs?: GenerationJob[];
+  validations?: ColumnValidations[];
 }
 
 /** Assemble a backup zip from per-sheet Parquet buffers. */
@@ -54,6 +61,8 @@ export function buildBackupZip(entries: BackupEntry[], createdAt: string): Uint8
       createdAt: e.createdAt,
       updatedAt: e.updatedAt,
       columns: e.columns,
+      jobs: e.jobs,
+      validations: e.validations,
     })),
   };
   const files: Record<string, Uint8Array> = {
@@ -91,6 +100,8 @@ export function parseBackupZip(zip: Uint8Array): BackupEntry[] {
       createdAt: s.createdAt,
       updatedAt: s.updatedAt,
       columns: s.columns,
+      jobs: s.jobs,
+      validations: s.validations,
     };
   });
 }

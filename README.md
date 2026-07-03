@@ -1,16 +1,16 @@
 # Brain Cells
 
 A free, open-source, local-first AI spreadsheet: import a dataset, describe a
-new column in natural language, and generate its cells through OpenRouter's
-free models — entirely in your browser.
+new column in natural language, and generate its cells — through OpenRouter's
+free models, or a small model running entirely on your own device.
 
 Brain Cells is a static web page with no backend, no accounts, and no
 server-side state. Your sheets live in your browser's own storage (DuckDB-WASM
-persisted to the Origin Private File System), imports and exports are parsed
-and generated client-side, and the only external service it talks to is
-OpenRouter — if and when you choose to connect it. Nothing you put in a sheet
-is ever sent to, or stored by, anything we operate, because there is nothing
-we operate.
+persisted to the Origin Private File System), and imports and exports are
+parsed and generated client-side. Sheet data only ever goes to OpenRouter —
+if and when you choose to connect it — and in the zero-key on-device mode it
+goes nowhere at all. Nothing you put in a sheet is ever sent to, or stored
+by, anything we operate, because there is nothing we operate.
 
 ![Brain Cells sheet view: a 100,000-row customer-feedback table in an editable data grid, with an AI column button, column tools, and CSV/XLSX/Parquet export buttons in the toolbar](docs/screenshots/sheet-grid.png)
 
@@ -26,8 +26,20 @@ every PR:
   tier: it packs multiple rows into each request, throttles under the
   requests-per-minute cap, backs off on 429s, shows how many of today's free
   requests remain, and stops cleanly when they run out. Results are written
-  as they arrive, and a rerun fills only the still-empty cells — so you can
-  stop, close the tab, or run out of budget and simply continue later.
+  as they arrive, and every run is a persistent job stored next to the data:
+  close the tab mid-run or run out of budget, and generation resumes on its
+  own the next time you open the sheet — no button to press.
+- **On-device models (zero-key)**: on a WebGPU-capable browser, the model
+  picker also offers models that run entirely on your machine via
+  [WebLLM](https://github.com/mlc-ai/web-llm) — Llama 3.2 1B, Qwen 2.5 1.5B,
+  SmolLM2 1.7B — with no OpenRouter account, no request budget, and no sheet
+  data leaving the device. The weights download once (0.9–1.8 GB, from
+  Hugging Face's CDN) and are cached by the browser.
+- **Validate to teach**: right-click a generated cell to mark it as correct
+  (or just fix it by hand — an edit in an AI column counts as validation).
+  Validated cells are tinted green, are never regenerated, and ride along as
+  few-shot examples in every later prompt for that column, steering the model
+  toward the answers you approved.
 - **Import** CSV, TSV, XLSX (every worksheet), and Parquet files by
   drag-and-drop or file picker, parsed entirely client-side (DuckDB for
   CSV/TSV/Parquet, SheetJS for XLSX). Blank sheets can be created from
@@ -42,9 +54,10 @@ every PR:
 - **Export** any sheet as CSV, XLSX, or Parquet, generated in the browser —
   no upload.
 - **Back up and restore**: one click downloads a zip of every sheet as
-  Parquet plus a manifest (including timestamps and AI column
-  configurations); dropping that zip into the app on any machine restores
-  everything. Restoring on the browser that made the backup replaces the
+  Parquet plus a manifest (including timestamps, AI column configurations,
+  validated cells, and generation queue state — an interrupted run resumes
+  on the machine you restore to); dropping that zip into the app on any
+  machine restores everything. Restoring on the browser that made the backup replaces the
   matching sheets instead of duplicating them. A storage meter shows quota
   usage.
 - **Connect OpenRouter** with one click via its OAuth PKCE flow (or paste a
@@ -58,12 +71,12 @@ every PR:
 
 Brain Cells is still early:
 
-- **On-device models** (WebLLM / transformers.js over WebGPU) — the zero-key
-  mode where generation needs no OpenRouter account at all — are Phase 2.
-- **Validate-to-teach**: marking cells as correct so they become few-shot
-  examples for regeneration.
-- A persistent job queue that resumes generation automatically on reopen
-  (today you click Generate again and it continues from where it stopped).
+- **On-device without WebGPU**: the zero-key mode needs a WebGPU browser;
+  there's no transformers.js CPU fallback yet for machines without one.
+- **Prompt inspection**: seeing the exact prompt (instruction plus few-shot
+  examples) that produced a given cell.
+- **Cross-device sync**: jobs and validations resume on the same browser, or
+  on another machine via a backup zip — there's no live sync.
 
 The full plan, requirements, and reasoning are in the
 [product requirements document](docs/BRAIN_CELLS_PRD.md) (see §10 for the
@@ -98,10 +111,13 @@ machines.
 
 A recent Chrome, Edge, Firefox, or Safari. The app needs OPFS for
 persistence (without it, sheets work but don't survive the tab) and
-WebAssembly for DuckDB. The DuckDB-WASM runtime is served from the app's own
-origin (staged from the pinned npm package at build time — no runtime CDN);
-only DuckDB's Parquet extension loads from extensions.duckdb.org. Both are
-overridable for air-gapped deployments via the globals documented in
+WebAssembly for DuckDB. On-device models additionally need WebGPU (Chrome
+and Edge today; the OpenRouter path works everywhere). The DuckDB-WASM
+runtime is served from the app's own origin (staged from the pinned npm
+package at build time — no runtime CDN); DuckDB's Parquet extension loads
+from extensions.duckdb.org, and on-device model assets from Hugging Face's
+CDN and mlc-ai's GitHub. The DuckDB pieces are overridable for air-gapped
+deployments via the globals documented in
 [`src/lib/duckdb/engine.ts`](src/lib/duckdb/engine.ts).
 
 ## Development
@@ -122,10 +138,13 @@ The e2e harness ([`e2e/verify.mjs`](e2e/verify.mjs)) serves the built `out/`
 directory and drives headless Chromium through the real flows: DuckDB boot, a
 100,000-row CSV import, cell edits, OPFS persistence across a reload,
 CSV/XLSX/Parquet export, backup download/replace/delete-and-restore, the
-OpenRouter PKCE round-trip, and AI column generation with batched
-completions — with openrouter.ai mocked at the network layer. After the
-first run (which caches the Parquet extension) it works fully offline. CI
-runs the whole suite on every PR.
+OpenRouter PKCE round-trip, AI column generation with batched completions —
+with openrouter.ai mocked at the network layer — validate-to-teach, job
+auto-resume after an interrupted run, and the zero-key on-device path
+(through a stubbed WebLLM engine, injected via the
+`BRAINCELLS_LOCAL_ENGINE_FACTORY` global). After the first run (which caches
+the Parquet extension) it works fully offline. CI runs the whole suite on
+every PR.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules and
 [SECURITY.md](SECURITY.md) for the threat model (short version: no backend
@@ -141,7 +160,10 @@ Browser (all state lives here)
 ├── DuckDB-WASM in a Web Worker — each sheet is a table in one
 │   OPFS-backed database file (opfs://brain-cells.db)
 ├── AI columns (src/lib/ai) — {{column}} templating, row batching,
-│   budget-aware scheduling against the free tier's rate limits
+│   few-shot from validated cells, persistent job queue, budget-aware
+│   scheduling against the free tier's rate limits
+├── WebLLM over WebGPU (src/lib/ai/local.ts) — zero-key on-device
+│   models, weights cached by the browser after one download
 ├── localStorage — OpenRouter key, connection state, daily budget
 └── direct HTTPS to openrouter.ai — OAuth PKCE + completions,
     :free models only (no proxy in between)

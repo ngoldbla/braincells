@@ -12,6 +12,8 @@ import {
   deleteSheet,
   exportSheet,
   getColumnMeta,
+  getJobs,
+  getValidations,
   importBackupSheet,
   importFile,
   isPersistent,
@@ -79,6 +81,8 @@ export default function HomePage() {
           createdAt: sheet.createdAt,
           updatedAt: sheet.updatedAt,
           columns: await getColumnMeta(sheet.id),
+          jobs: await getJobs(sheet.id),
+          validations: await getValidations(sheet.id),
         });
       }
       const zip = buildBackupZip(entries, new Date().toISOString());

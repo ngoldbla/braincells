@@ -17,7 +17,10 @@ import type {
   CellValue,
   ColumnInfo,
   ColumnMeta,
+  ColumnValidations,
   ExportFormat,
+  GenerationJob,
+  JobStatus,
   RowPage,
   SheetInfo,
   SheetMeta,
@@ -120,6 +123,29 @@ async function boot(): Promise<EngineState> {
       prompt VARCHAR,
       model VARCHAR,
       PRIMARY KEY (sheet_id, name)
+    )
+  `);
+  // Generation jobs (PRD R11d): one row per AI column with work in flight or
+  // interrupted. Because it lives in the database, a job survives tab close —
+  // and travels inside backups — so reopening the sheet resumes it.
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS _jobs (
+      sheet_id VARCHAR NOT NULL,
+      column_name VARCHAR NOT NULL,
+      status VARCHAR NOT NULL,
+      batch_size INTEGER NOT NULL,
+      updated_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
+      PRIMARY KEY (sheet_id, column_name)
+    )
+  `);
+  // Cells the user marked as correct (PRD R13). Validated cells are never
+  // regenerated and serve as few-shot examples for the rest of the column.
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS _validations (
+      sheet_id VARCHAR NOT NULL,
+      column_name VARCHAR NOT NULL,
+      row_id BIGINT NOT NULL,
+      PRIMARY KEY (sheet_id, column_name, row_id)
     )
   `);
   return { db, conn, persistent };
@@ -318,6 +344,8 @@ export async function deleteSheet(sheetId: string): Promise<void> {
   await state.conn.query(`DROP TABLE IF EXISTS ${ident(sheetTable(sheetId))}`);
   await state.conn.query(`DELETE FROM _sheets WHERE id = ${lit(sheetId)}`);
   await state.conn.query(`DELETE FROM _columns WHERE sheet_id = ${lit(sheetId)}`);
+  await state.conn.query(`DELETE FROM _jobs WHERE sheet_id = ${lit(sheetId)}`);
+  await state.conn.query(`DELETE FROM _validations WHERE sheet_id = ${lit(sheetId)}`);
   await afterWrite(state);
 }
 
@@ -450,6 +478,32 @@ export async function getRows(
      FROM ${ident(sheetTable(sheetId))}
      ORDER BY ${ident(ROW_KEY)}
      LIMIT ${Math.floor(limit)} OFFSET ${Math.floor(offset)}`,
+  );
+  const { rows } = tableToRows(table);
+  return {
+    rowIds: rows.map((r) => Number(r[0])),
+    rows: rows.map((r) => r.slice(1)),
+  };
+}
+
+/**
+ * Fetch specific rows by their stable row keys, in the given order. Used to
+ * load validated cells as few-shot examples.
+ */
+export async function getRowsByIds(
+  sheetId: string,
+  columnNames: string[],
+  rowIds: number[],
+): Promise<RowPage> {
+  if (!rowIds.length) return { rowIds: [], rows: [] };
+  const { conn } = await getState();
+  const colList = columnNames.map((c) => ident(c)).join(', ');
+  const idList = rowIds.map((id) => Math.floor(id)).join(', ');
+  const table = await conn.query(
+    `SELECT ${ident(ROW_KEY)}${colList ? `, ${colList}` : ''}
+     FROM ${ident(sheetTable(sheetId))}
+     WHERE ${ident(ROW_KEY)} IN (${idList})
+     ORDER BY ${ident(ROW_KEY)}`,
   );
   const { rows } = tableToRows(table);
   return {
@@ -606,6 +660,14 @@ export async function renameColumn(
     `UPDATE _columns SET name = ${lit(newName)}
      WHERE sheet_id = ${lit(sheetId)} AND name = ${lit(oldName)}`,
   );
+  await state.conn.query(
+    `UPDATE _jobs SET column_name = ${lit(newName)}
+     WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(oldName)}`,
+  );
+  await state.conn.query(
+    `UPDATE _validations SET column_name = ${lit(newName)}
+     WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(oldName)}`,
+  );
   await touchSheet(state.conn, sheetId);
   await afterWrite(state);
 }
@@ -617,6 +679,13 @@ export async function dropColumn(sheetId: string, name: string): Promise<void> {
   );
   await state.conn.query(
     `DELETE FROM _columns WHERE sheet_id = ${lit(sheetId)} AND name = ${lit(name)}`,
+  );
+  await state.conn.query(
+    `DELETE FROM _jobs WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(name)}`,
+  );
+  await state.conn.query(
+    `DELETE FROM _validations
+     WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(name)}`,
   );
   await touchSheet(state.conn, sheetId);
   await afterWrite(state);
@@ -692,6 +761,103 @@ export async function setColumnConfig(
 }
 
 // ---------------------------------------------------------------------------
+// Generation jobs (_jobs): persisted queue state for AI columns
+// ---------------------------------------------------------------------------
+
+export async function getJobs(sheetId: string): Promise<GenerationJob[]> {
+  const { conn } = await getState();
+  const table = await conn.query(
+    `SELECT column_name, status, batch_size FROM _jobs
+     WHERE sheet_id = ${lit(sheetId)} ORDER BY updated_at`,
+  );
+  return tableToRows(table).rows.map(([column, status, batchSize]) => ({
+    column: String(column),
+    status: status === 'done' || status === 'stopped' ? (status as JobStatus) : 'queued',
+    batchSize: Math.max(1, Number(batchSize) || 1),
+  }));
+}
+
+/** Record a job (re)entering the queue, or a status transition. */
+export async function upsertJob(sheetId: string, job: GenerationJob): Promise<void> {
+  const state = await getState();
+  await state.conn.query(
+    `INSERT OR REPLACE INTO _jobs (sheet_id, column_name, status, batch_size, updated_at)
+     VALUES (${lit(sheetId)}, ${lit(job.column)}, ${lit(job.status)},
+             ${Math.max(1, Math.floor(job.batchSize))}, current_timestamp)`,
+  );
+  // Queue state must survive tab close — that is its whole purpose.
+  await checkpoint(state.conn);
+}
+
+export async function setJobStatus(
+  sheetId: string,
+  column: string,
+  status: JobStatus,
+): Promise<void> {
+  const state = await getState();
+  await state.conn.query(
+    `UPDATE _jobs SET status = ${lit(status)}, updated_at = current_timestamp
+     WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(column)}`,
+  );
+  await checkpoint(state.conn);
+}
+
+// ---------------------------------------------------------------------------
+// Validations (_validations): cells marked correct, used as few-shot examples
+// ---------------------------------------------------------------------------
+
+export async function getValidatedRowIds(
+  sheetId: string,
+  column: string,
+): Promise<number[]> {
+  const { conn } = await getState();
+  const table = await conn.query(
+    `SELECT row_id FROM _validations
+     WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(column)}
+     ORDER BY row_id`,
+  );
+  return tableToRows(table).rows.map(([id]) => Number(id));
+}
+
+/** All validated cells in a sheet, grouped by column — the backup shape. */
+export async function getValidations(sheetId: string): Promise<ColumnValidations[]> {
+  const { conn } = await getState();
+  const table = await conn.query(
+    `SELECT column_name, row_id FROM _validations
+     WHERE sheet_id = ${lit(sheetId)} ORDER BY column_name, row_id`,
+  );
+  const grouped = new Map<string, number[]>();
+  for (const [column, rowId] of tableToRows(table).rows) {
+    const key = String(column);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key)?.push(Number(rowId));
+  }
+  return [...grouped.entries()].map(([column, rowIds]) => ({ column, rowIds }));
+}
+
+export async function setCellValidated(
+  sheetId: string,
+  column: string,
+  rowId: number,
+  validated: boolean,
+): Promise<void> {
+  const state = await getState();
+  if (validated) {
+    await state.conn.query(
+      `INSERT OR REPLACE INTO _validations (sheet_id, column_name, row_id)
+       VALUES (${lit(sheetId)}, ${lit(column)}, ${Math.floor(rowId)})`,
+    );
+  } else {
+    await state.conn.query(
+      `DELETE FROM _validations
+       WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(column)}
+         AND row_id = ${Math.floor(rowId)}`,
+    );
+  }
+  await checkpoint(state.conn);
+}
+
+// ---------------------------------------------------------------------------
 // Export
 // ---------------------------------------------------------------------------
 
@@ -743,6 +909,10 @@ export interface BackupSheetInput {
   updatedAt?: string;
   /** Column metadata from the manifest (v2+): widths and AI column configs. */
   columns?: ColumnMeta[];
+  /** Generation queue state from the manifest (v3+). */
+  jobs?: GenerationJob[];
+  /** Validated cells from the manifest (v3+). */
+  validations?: ColumnValidations[];
 }
 
 /**
@@ -792,6 +962,23 @@ export async function importBackupSheet(input: BackupSheetInput): Promise<string
     await state.conn.query(`DELETE FROM _columns WHERE sheet_id = ${lit(id)}`);
     for (const meta of input.columns ?? []) {
       await upsertColumnMeta(state, id, meta);
+    }
+    await state.conn.query(`DELETE FROM _jobs WHERE sheet_id = ${lit(id)}`);
+    for (const job of input.jobs ?? []) {
+      await state.conn.query(
+        `INSERT INTO _jobs (sheet_id, column_name, status, batch_size)
+         VALUES (${lit(id)}, ${lit(job.column)}, ${lit(job.status)},
+                 ${Math.max(1, Math.floor(job.batchSize))})`,
+      );
+    }
+    await state.conn.query(`DELETE FROM _validations WHERE sheet_id = ${lit(id)}`);
+    for (const v of input.validations ?? []) {
+      for (const rowId of v.rowIds) {
+        await state.conn.query(
+          `INSERT INTO _validations (sheet_id, column_name, row_id)
+           VALUES (${lit(id)}, ${lit(v.column)}, ${Math.floor(rowId)})`,
+        );
+      }
     }
     await afterWrite(state);
     return id;
