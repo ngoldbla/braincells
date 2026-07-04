@@ -1,0 +1,118 @@
+name: Release
+
+# On every merge to main: auto-bump the patch version, tag it, build the desktop
+# installers for macOS/Windows/Linux, and publish one GitHub Release with all of
+# them attached.
+on:
+  push:
+    branches: [main]
+
+# Needed to push the version-bump commit + tag and to create the release.
+permissions:
+  contents: write
+
+# Never let two releases overlap (a half-published release is worse than a wait).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    # Don't act on our own bump commit (belt-and-suspenders: GITHUB_TOKEN pushes
+    # already don't re-trigger workflows).
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # Default token: pushes made with it do NOT trigger new workflow runs,
+          # which is what prevents an infinite release loop.
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Bump patch version, commit, and tag
+        id: bump
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          VERSION="$(npm version patch --no-git-tag-version | sed 's/^v//')"
+          git add package.json
+          git commit -m "chore(release): v${VERSION} [skip ci]"
+          git tag "v${VERSION}"
+          git push origin HEAD:main
+          git push origin "v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: bump
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.tag }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build static export
+        run: pnpm build
+
+      - name: Build desktop installers
+        run: pnpm exec electron-builder --publish never
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          path: |
+            release/*.dmg
+            release/*.exe
+            release/*.AppImage
+          if-no-files-found: ignore
+
+  publish:
+    needs: [bump, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all installers
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.bump.outputs.tag }}
+          name: ${{ needs.bump.outputs.tag }}
+          files: dist/**/*
+          fail_on_unmatched_files: true
+          body: |
+            Automated release ${{ needs.bump.outputs.tag }}.
+
+            Desktop installers: macOS (`.dmg`, x64 + arm64), Windows (`.exe`), Linux (`.AppImage`).
+
+            Builds are unsigned — see the README for the one-time Gatekeeper / SmartScreen steps.

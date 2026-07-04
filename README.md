@@ -120,6 +120,29 @@ CDN and mlc-ai's GitHub. The DuckDB pieces are overridable for air-gapped
 deployments via the globals documented in
 [`src/lib/duckdb/engine.ts`](src/lib/duckdb/engine.ts).
 
+### Desktop app
+
+Prebuilt desktop installers are published on the
+[Releases](https://github.com/ngoldbla/braincells/releases) page for macOS
+(`.dmg`, Intel + Apple Silicon), Windows (`.exe`), and Linux (`.AppImage`).
+Each merge to `main` cuts a new patch release automatically. The desktop app is
+the same static site wrapped in Electron — it serves the app from an embedded
+`http://127.0.0.1` server so on-device WebLLM (WebGPU) and the OpenRouter
+connect flow work exactly as they do in a browser, no internet required for the
+app itself.
+
+The builds are **unsigned**, so the OS shows a one-time warning on first launch:
+
+- **macOS**: Gatekeeper blocks it ("Brain Cells can't be opened"). Right-click
+  the app → **Open** → **Open**, or run
+  `xattr -dr com.apple.quarantine "/Applications/Brain Cells.app"`.
+- **Windows**: SmartScreen shows "Windows protected your PC" → **More info** →
+  **Run anyway**.
+- **Linux**: `chmod +x 'Brain Cells-*.AppImage'` then run it.
+
+On-device models still require a WebGPU-capable machine; the OpenRouter path
+works regardless.
+
 ## Development
 
 Requirements: Node ≥ 20 and [pnpm](https://pnpm.io).
@@ -132,6 +155,9 @@ pnpm lint       # Biome (format + lint); pnpm lint:fix to auto-fix
 pnpm typecheck  # tsc --noEmit
 pnpm build      # static export into out/
 pnpm e2e        # end-to-end browser checks (run pnpm build first)
+
+pnpm electron:dev    # build the static export and open it in the desktop shell
+pnpm electron:build  # produce native installers in release/ (unsigned)
 ```
 
 The e2e harness ([`e2e/verify.mjs`](e2e/verify.mjs)) serves the built `out/`

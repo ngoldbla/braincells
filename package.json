@@ -4,6 +4,8 @@
   "private": true,
   "description": "Free, open-source, local-first AI spreadsheet",
   "license": "Apache-2.0",
+  "main": "electron/main.cjs",
+  "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": ">=20"
   },
@@ -18,7 +20,10 @@
     "lint:fix": "biome check --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "e2e": "node e2e/verify.mjs"
+    "e2e": "node e2e/verify.mjs",
+    "electron:dev": "pnpm build && electron .",
+    "electron:build": "pnpm build && electron-builder",
+    "electron:build:dir": "pnpm build && electron-builder --dir"
   },
   "dependencies": {
     "@duckdb/duckdb-wasm": "1.32.0",
@@ -37,6 +42,8 @@
     "@types/node": "^26.1.0",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
+    "electron": "^43.0.0",
+    "electron-builder": "^26.15.3",
     "playwright": "^1.61.1",
     "serve": "^14.2.6",
     "tailwindcss": "^4.3.2",
