@@ -1,0 +1,47 @@
+# electron-builder configuration for the Brain Cells desktop app.
+# Builds native installers around the static Next.js export in `out/`.
+# The app icon is generated from electron/icons/icon.png (>=1024px) for every
+# platform. Builds are unsigned (see README for Gatekeeper/SmartScreen notes).
+appId: com.braincells.desktop
+productName: Brain Cells
+copyright: Copyright © Brain Cells contributors
+
+directories:
+  output: release
+  buildResources: electron/icons
+
+# Only the Electron glue lives in the asar. The static site (large .wasm +
+# workers) ships unpacked as real files under resourcesPath/out.
+asar: true
+files:
+  - electron/**/*
+  - package.json
+extraResources:
+  - from: out
+    to: out
+
+mac:
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+
+linux:
+  category: Office
+  target:
+    - target: AppImage
+      arch:
+        - x64

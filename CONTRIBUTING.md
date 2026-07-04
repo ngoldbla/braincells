@@ -43,6 +43,23 @@ openrouter.ai mocked at the network layer; it's the best documentation of how
 the app is supposed to behave. If you add a user-visible feature, add a check
 there. CI runs all of the above on every PR.
 
+### Desktop app
+
+The Electron shell lives in `electron/` and wraps the static `out/` export,
+serving it from an embedded `http://127.0.0.1` server (not `file://`) so OAuth,
+same-origin assets, and the page CSP behave exactly as in a browser.
+
+```bash
+pnpm electron:dev        # build the export and open the desktop window
+pnpm electron:build      # build native installers into release/ (unsigned)
+pnpm electron:build:dir  # fast unpacked build for local testing
+```
+
+Releases are automated: each merge to `main` auto-bumps the patch version
+(`.github/workflows/release.yml`), tags it, and publishes installers to a
+GitHub Release. **Don't hand-edit `version` in `package.json`** — the release
+job owns it.
+
 If Playwright complains about a missing browser, run
 `pnpm exec playwright install chromium`, or point the suite at an existing
 binary with `E2E_CHROMIUM=/path/to/chrome node e2e/verify.mjs`.

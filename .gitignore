@@ -17,6 +17,9 @@ test-results/
 *.tsbuildinfo
 .idea/
 
+# electron-builder output
+release/
+
 # env (the app needs no env vars; guard against accidents anyway)
 .env
 .env.*
