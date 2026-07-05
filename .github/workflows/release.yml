@@ -82,6 +82,9 @@ jobs:
         run: pnpm exec electron-builder --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Builds are unsigned; don't let electron-builder try to auto-discover
+          # a macOS signing identity on CI (it would fail without a cert).
+          CSC_IDENTITY_AUTO_DISCOVERY: false
 
       - name: Upload installers
         uses: actions/upload-artifact@v4
