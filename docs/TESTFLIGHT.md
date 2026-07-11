@@ -54,3 +54,19 @@ from the unsigned DMG/NSIS/AppImage releases (`pnpm electron:build`).
   `electron-builder.yml` if Intel testers appear.
 - `ITSAppUsesNonExemptEncryption=false` is set in `electron-builder.yml`
   (`extendInfo`), so no export-compliance question per upload.
+
+## Gotchas (learned the hard way)
+
+- **Profile must be a *Mac* App Store profile.** On the Developer portal choose
+  Distribution → **Mac App Store Connect** (not the generic "App Store Connect",
+  which yields an iOS `.mobileprovision` and fails validation with 90282).
+- **The profile's certificate must match the signing certificate.** The profile
+  embeds one specific "Apple Distribution" cert; the app (and all its helpers)
+  must be signed with that same cert or upload processing fails with 90284.
+- **Strip quarantine before packaging.** A profile downloaded via a browser
+  carries `com.apple.quarantine`; if it survives into the bundle, processing
+  fails with 91109 ("Invalid package contents"). Run
+  `xattr -cr "release/mas-arm64/Brain Cells.app"` before `productbuild`.
+- The installer `.pkg` is signed with a **"3rd Party Mac Developer Installer"**
+  cert — a different cert from the app's "Apple Distribution" cert. Make sure it
+  isn't revoked (`altool` reports 90721 if it is).
