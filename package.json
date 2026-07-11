@@ -22,6 +22,7 @@
     "e2e": "node e2e/verify.mjs",
     "electron:dev": "pnpm build && electron .",
     "electron:build": "pnpm build && electron-builder",
+    "electron:build:mas": "pnpm build && electron-builder --mac mas",
     "electron:build:dir": "pnpm build && electron-builder --dir"
   },
   "dependencies": {

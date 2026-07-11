@@ -22,11 +22,30 @@ extraResources:
 
 mac:
   category: public.app-category.productivity
+  extendInfo:
+    # HTTPS-only crypto → exempt; declaring it here skips the export-compliance
+    # question on every TestFlight upload.
+    ITSAppUsesNonExemptEncryption: false
   target:
     - target: dmg
       arch:
         - x64
         - arm64
+
+# Mac App Store build for TestFlight distribution (`electron-builder --mac mas`).
+# Uses Electron's MAS binary variant, App Sandbox entitlements, and the
+# Aquilops LLC distribution certificates. The .pkg it produces is what gets
+# uploaded to App Store Connect.
+mas:
+  category: public.app-category.productivity
+  type: distribution
+  hardenedRuntime: false
+  identity: 'Apple Distribution: Aquilops LLC (XC6FN96MA8)'
+  entitlements: electron/entitlements.mas.plist
+  entitlementsInherit: electron/entitlements.mas.inherit.plist
+  provisioningProfile: electron/embedded.provisionprofile
+  extendInfo:
+    ITSAppUsesNonExemptEncryption: false
 
 win:
   target:

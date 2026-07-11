@@ -26,3 +26,7 @@ release/
 
 # DuckDB-WASM runtime staged from node_modules by scripts/stage-duckdb.mjs
 public/duckdb-dist/
+
+# Mac App Store provisioning profile (team-specific; regenerate at
+# developer.apple.com -> Profiles and save to this path for MAS builds)
+electron/embedded.provisionprofile
