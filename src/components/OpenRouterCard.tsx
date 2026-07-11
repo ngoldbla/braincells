@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { listFreeModels, runTestCompletion } from '@/lib/openrouter/client';
+import { listFreeModels, runTestCompletionOnFreeModels } from '@/lib/openrouter/client';
 import {
   clearKey,
   getStoredKey,
@@ -32,10 +32,13 @@ export function OpenRouterCard() {
       setTest({ phase: 'running', step: 'Fetching free model list…' });
       const models = await listFreeModels();
       if (!models.length) throw new Error('No :free models in the catalog');
-      const model = models[0];
-      if (!model) throw new Error('No :free models in the catalog');
-      setTest({ phase: 'running', step: `Running a test completion on ${model.id}…` });
-      const result = await runTestCompletion(apiKey, model.id);
+      // Walk the catalog until one model this account can actually reach
+      // completes — a single provider-restricted model (e.g. one served only
+      // by a provider your account's allow-list excludes) shouldn't fail the
+      // whole test.
+      const result = await runTestCompletionOnFreeModels(apiKey, models, (model) => {
+        setTest({ phase: 'running', step: `Running a test completion on ${model.id}…` });
+      });
       setTest({
         phase: 'done',
         model: result.model,
