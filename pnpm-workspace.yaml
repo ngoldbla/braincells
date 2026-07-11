@@ -1,0 +1,9 @@
+# pnpm >= 11 reads settings from here (the "pnpm" field in package.json is ignored).
+# Dependencies allowed to run install/postinstall scripts.
+allowBuilds:
+  electron-winstaller: true
+  sharp: true
+
+# Keep the postcss security floor previously set via package.json "pnpm.overrides".
+overrides:
+  'postcss@<8.5.10': '>=8.5.10'
