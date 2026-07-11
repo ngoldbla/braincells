@@ -3,6 +3,34 @@
 TestFlight for macOS only accepts Mac App Store builds, so this flow is separate
 from the unsigned DMG/NSIS/AppImage releases (`pnpm electron:build`).
 
+## Automated publishing (CI)
+
+`.github/workflows/testflight.yml` runs the whole flow below on every push to
+`main`: it imports the signing certs into an ephemeral keychain, restores the
+provisioning profile, builds the MAS `.pkg` with `electron-builder --mac mas`,
+stamps `CFBundleVersion` with the GitHub run number (unique per upload, never
+committed back), and uploads to App Store Connect with `altool`. Internal
+testers get each build automatically; nothing is ever submitted for public
+review. It also runs on demand via **Actions → TestFlight (macOS) → Run
+workflow**, with a `validate_only` toggle that validates the package without
+consuming a TestFlight build.
+
+The workflow hardcodes no Apple identifiers — signing identities and the
+provisioning-profile path come from `electron-builder.yml` — and reads every
+credential from repo secrets:
+
+| Secret | What it is |
+|---|---|
+| `ASC_API_KEY_ID` / `ASC_API_ISSUER_ID` | App Store Connect API key ID + issuer ID |
+| `ASC_API_KEY_P8` | the `.p8` key, base64-encoded |
+| `APPLE_DISTRIBUTION_CERT_P12` | *Apple Distribution* cert + key, base64 of the `.p12` |
+| `APPLE_INSTALLER_CERT_P12` | *3rd Party Mac Developer Installer* cert + key, base64 of the `.p12` |
+| `APPLE_CERT_PASSWORD` | the `.p12` export password |
+| `APPLE_PROVISIONING_PROFILE_BASE64` | `electron/embedded.provisionprofile`, base64-encoded |
+| `KEYCHAIN_PASSWORD` | any random string for the ephemeral CI keychain |
+
+The manual steps below remain the fallback (and the reference for what CI does).
+
 ## One-time setup (already done)
 
 - **Bundle ID** `com.braincells.desktop` registered under Aquilops LLC
