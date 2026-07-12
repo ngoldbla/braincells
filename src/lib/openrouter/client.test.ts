@@ -1,5 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isFreeModel, listFreeModels, runTestCompletion } from './client';
+import {
+  isFreeModel,
+  listFreeModels,
+  OpenRouterProviderError,
+  runTestCompletion,
+  runTestCompletionOnFreeModels,
+} from './client';
+
+/** OpenRouter's exact 404 body when the account's allowed-providers list
+ *  leaves no reachable provider for the selected model. */
+function providerRestricted(available: string[], requested: string[]): Response {
+  return new Response(
+    JSON.stringify({
+      error: {
+        message: 'No allowed providers are available for the selected model.',
+        code: 404,
+        metadata: { available_providers: available, requested_providers: requested },
+      },
+    }),
+    { status: 404 },
+  );
+}
+
+function ok(model: string): Response {
+  return new Response(
+    JSON.stringify({
+      model,
+      choices: [{ message: { content: 'Brain Cells is connected.' } }],
+    }),
+    { status: 200 },
+  );
+}
 
 describe('isFreeModel', () => {
   it('accepts :free variants only', () => {
@@ -58,5 +89,67 @@ describe('runTestCompletion', () => {
   it('throws on rate limiting', async () => {
     const fetchMock = vi.fn(async () => new Response('slow down', { status: 429 }));
     await expect(runTestCompletion('k', 'm', fetchMock)).rejects.toThrow('429');
+  });
+
+  it('surfaces an actionable OpenRouterProviderError when the account allow-list excludes every provider for the model', async () => {
+    const fetchMock = vi.fn(async () =>
+      providerRestricted(['novita'], ['google-vertex', 'openai']),
+    );
+    const err = await runTestCompletion('k', 'tencent/hy3:free', fetchMock).catch(
+      (e) => e,
+    );
+    expect(err).toBeInstanceOf(OpenRouterProviderError);
+    expect(err.status).toBe(404);
+    expect(err.availableProviders).toEqual(['novita']);
+    // The message names the model, the reachable provider, and where to fix it.
+    expect(err.message).toContain('tencent/hy3:free');
+    expect(err.message).toContain('novita');
+    expect(err.message).toContain('openrouter.ai/settings/preferences');
+  });
+});
+
+describe('runTestCompletionOnFreeModels', () => {
+  const models = [
+    { id: 'a:free', name: 'A' },
+    { id: 'b:free', name: 'B' },
+    { id: 'c:free', name: 'C' },
+  ];
+
+  it('skips provider-restricted models and completes on the first reachable one', async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { model: string };
+      // The account can't reach a: or b:'s providers, but can reach c:.
+      if (body.model === 'c:free') return ok('c:free');
+      return providerRestricted(['novita'], ['openai']);
+    });
+    const attempted: string[] = [];
+    const result = await runTestCompletionOnFreeModels(
+      'k',
+      models,
+      (m) => attempted.push(m.id),
+      fetchMock,
+    );
+    expect(result.model).toBe('c:free');
+    expect(attempted).toEqual(['a:free', 'b:free', 'c:free']);
+  });
+
+  it('stops immediately on a non-provider error (e.g. bad key) without trying more models', async () => {
+    const fetchMock = vi.fn(async () => new Response('no auth', { status: 401 }));
+    await expect(
+      runTestCompletionOnFreeModels('k', models, () => {}, fetchMock),
+    ).rejects.toThrow('401');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces the provider error when every free model is restricted', async () => {
+    const fetchMock = vi.fn(async () => providerRestricted(['novita'], ['openai']));
+    const err = await runTestCompletionOnFreeModels(
+      'k',
+      models,
+      () => {},
+      fetchMock,
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(OpenRouterProviderError);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
