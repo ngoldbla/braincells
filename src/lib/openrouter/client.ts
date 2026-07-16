@@ -9,25 +9,89 @@ export interface OpenRouterModel {
   id: string;
   name: string;
   context_length?: number;
+  /** Dollars per token, as strings ("0" for free models). */
+  pricing?: { prompt?: string; completion?: string };
 }
 
 export function isFreeModel(model: Pick<OpenRouterModel, 'id'>): boolean {
   return model.id.endsWith(':free');
 }
 
-/** Fetch the model catalog and keep only `:free` variants (PRD R9). */
-export async function listFreeModels(
+/** Fetch the full model catalog (free and paid). */
+export async function listModels(
   fetchImpl: typeof fetch = fetch,
 ): Promise<OpenRouterModel[]> {
   const res = await fetchImpl(`${OPENROUTER_API_BASE}/models`);
   if (!res.ok) throw new Error(`Model list failed (${res.status})`);
   const data = (await res.json()) as { data?: OpenRouterModel[] };
-  return (data.data ?? []).filter(isFreeModel);
+  return data.data ?? [];
+}
+
+/** Fetch the model catalog and keep only `:free` variants (PRD R9). */
+export async function listFreeModels(
+  fetchImpl: typeof fetch = fetch,
+): Promise<OpenRouterModel[]> {
+  return (await listModels(fetchImpl)).filter(isFreeModel);
+}
+
+/**
+ * Human-readable per-token price for a paid model, or null when the model is
+ * free (zero pricing) or the catalog omitted pricing. OpenRouter quotes prices
+ * in dollars *per token*; users think in millions of tokens, so scale up.
+ */
+export function modelPriceLabel(model: OpenRouterModel): string | null {
+  const prompt = Number(model.pricing?.prompt ?? 0);
+  const completion = Number(model.pricing?.completion ?? 0);
+  if (!(prompt > 0) && !(completion > 0)) return null;
+  const perMillion = (n: number) => `$${(n * 1_000_000).toFixed(2)}`;
+  return `${perMillion(prompt)} in / ${perMillion(completion)} out per 1M tokens`;
 }
 
 export interface CompletionResult {
   model: string;
   text: string;
+}
+
+/** The account facts we read from `/auth/key` to size the local budget. */
+export interface OpenRouterKeyInfo {
+  /** False once the account has ever bought credits — raises the daily cap. */
+  isFreeTier: boolean;
+  /** Hard credit limit in dollars, or null for pay-as-you-go. */
+  limit: number | null;
+  limitRemaining: number | null;
+  /** Dollars spent on this key so far. */
+  usage: number;
+}
+
+/**
+ * Look up the connected key's account status (PRD R11e). Credited accounts
+ * report `is_free_tier: false` and are allowed OpenRouter's higher daily
+ * request cap, which the app mirrors locally so it stops throttling them at
+ * the free-tier number.
+ */
+export async function fetchKeyInfo(
+  apiKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<OpenRouterKeyInfo> {
+  const res = await fetchImpl(`${OPENROUTER_API_BASE}/auth/key`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (!res.ok) throw new Error(`Key lookup failed (${res.status})`);
+  const body = (await res.json()) as {
+    data?: {
+      is_free_tier?: boolean;
+      limit?: number | null;
+      limit_remaining?: number | null;
+      usage?: number;
+    };
+  };
+  const data = body.data ?? {};
+  return {
+    isFreeTier: data.is_free_tier !== false,
+    limit: data.limit ?? null,
+    limitRemaining: data.limit_remaining ?? null,
+    usage: typeof data.usage === 'number' ? data.usage : 0,
+  };
 }
 
 /** HTTP failure from OpenRouter, carrying the status for 429 backoff logic. */

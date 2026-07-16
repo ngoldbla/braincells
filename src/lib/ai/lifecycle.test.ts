@@ -14,6 +14,7 @@ describe('jobStatusFor', () => {
     expect(jobStatusFor('budget-exhausted')).toBe('queued');
     expect(jobStatusFor('cancelled')).toBe('stopped');
     expect(jobStatusFor('too-many-failures')).toBe('stopped');
+    expect(jobStatusFor('provider-unavailable')).toBe('stopped');
   });
 });
 
@@ -34,6 +35,8 @@ describe('describeResult', () => {
       'resumes on its own',
     );
     expect(describeResult('col', result('too-many-failures'))).toContain('last note');
+    // A provider-availability stop surfaces its actionable note verbatim.
+    expect(describeResult('col', result('provider-unavailable'))).toContain('last note');
   });
 
   it('uses the singular for one cell', () => {

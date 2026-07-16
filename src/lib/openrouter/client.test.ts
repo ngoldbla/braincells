@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  fetchKeyInfo,
   isFreeModel,
   listFreeModels,
+  listModels,
+  modelPriceLabel,
   OpenRouterProviderError,
   runTestCompletion,
   runTestCompletionOnFreeModels,
@@ -60,6 +63,95 @@ describe('listFreeModels', () => {
       'deepseek/deepseek-chat:free',
       'qwen/qwen-2.5-72b:free',
     ]);
+  });
+});
+
+describe('listModels', () => {
+  it('returns the whole catalog (free and paid), unlike listFreeModels', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'deepseek/deepseek-chat:free',
+                name: 'DeepSeek (free)',
+                pricing: { prompt: '0', completion: '0' },
+              },
+              {
+                id: 'openai/gpt-4o-mini',
+                name: 'GPT-4o mini',
+                pricing: { prompt: '0.00000015', completion: '0.0000006' },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+    const models = await listModels(fetchMock);
+    expect(models.map((m) => m.id)).toEqual([
+      'deepseek/deepseek-chat:free',
+      'openai/gpt-4o-mini',
+    ]);
+    expect(models[1]?.pricing?.prompt).toBe('0.00000015');
+  });
+});
+
+describe('modelPriceLabel', () => {
+  it('formats paid pricing as $/1M tokens', () => {
+    expect(
+      modelPriceLabel({
+        id: 'openai/gpt-4o-mini',
+        name: 'x',
+        pricing: { prompt: '0.00000015', completion: '0.0000006' },
+      }),
+    ).toBe('$0.15 in / $0.60 out per 1M tokens');
+  });
+
+  it('returns null for free models (zero pricing)', () => {
+    expect(
+      modelPriceLabel({
+        id: 'x:free',
+        name: 'x',
+        pricing: { prompt: '0', completion: '0' },
+      }),
+    ).toBeNull();
+  });
+
+  it('returns null when pricing is absent', () => {
+    expect(modelPriceLabel({ id: 'x', name: 'x' })).toBeNull();
+  });
+});
+
+describe('fetchKeyInfo', () => {
+  it('reports a credited account as not free-tier and returns usage', async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(url)).toContain('/auth/key');
+      const headers = init?.headers as Record<string, string>;
+      expect(headers.Authorization).toBe('Bearer sk-or-v1-test');
+      return new Response(
+        JSON.stringify({
+          data: { is_free_tier: false, limit: null, limit_remaining: null, usage: 12 },
+        }),
+        { status: 200 },
+      );
+    });
+    const info = await fetchKeyInfo('sk-or-v1-test', fetchMock);
+    expect(info.isFreeTier).toBe(false);
+    expect(info.usage).toBe(12);
+  });
+
+  it('reports a free-tier account', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ data: { is_free_tier: true } }), { status: 200 }),
+    );
+    expect((await fetchKeyInfo('k', fetchMock)).isFreeTier).toBe(true);
+  });
+
+  it('throws on an unauthorized key', async () => {
+    const fetchMock = vi.fn(async () => new Response('no auth', { status: 401 }));
+    await expect(fetchKeyInfo('k', fetchMock)).rejects.toThrow('401');
   });
 });
 
