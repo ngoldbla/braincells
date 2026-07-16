@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   FREE_TIER_DAILY_LIMIT,
   getBudget,
+  limitForAccount,
   recordAttempt,
   remaining,
   setDailyLimit,
+  UNLOCKED_DAILY_LIMIT,
 } from './budget';
 
 function fakeStorage(): Pick<Storage, 'getItem' | 'setItem'> {
@@ -54,5 +56,15 @@ describe('daily budget', () => {
 
   it('works without any storage at all', () => {
     expect(remaining(getBudget(DAY1, null))).toBe(FREE_TIER_DAILY_LIMIT);
+  });
+});
+
+describe('limitForAccount', () => {
+  it('gives credited (non-free-tier) accounts the unlocked cap', () => {
+    expect(limitForAccount(false)).toBe(UNLOCKED_DAILY_LIMIT);
+  });
+
+  it('keeps free-tier accounts at the free-tier cap', () => {
+    expect(limitForAccount(true)).toBe(FREE_TIER_DAILY_LIMIT);
   });
 });

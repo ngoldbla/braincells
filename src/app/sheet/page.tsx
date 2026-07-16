@@ -162,7 +162,11 @@ function SheetView() {
       });
       await setJobStatus(sheetId, config.column, jobStatusFor(result.reason));
       setBanner({
-        kind: result.reason === 'too-many-failures' ? 'error' : 'info',
+        kind:
+          result.reason === 'too-many-failures' ||
+          result.reason === 'provider-unavailable'
+            ? 'error'
+            : 'info',
         text: describeResult(config.column, result),
       });
       if (result.notes.length > 0) console.warn('AI column notes:', result.notes);

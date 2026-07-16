@@ -19,7 +19,7 @@ import {
   getValidatedRowIds,
   updateColumnCells,
 } from '../duckdb/engine';
-import { OpenRouterRequestError } from '../openrouter/client';
+import { OpenRouterProviderError, OpenRouterRequestError } from '../openrouter/client';
 import {
   buildBatchPrompt,
   buildSinglePrompt,
@@ -90,7 +90,10 @@ export type StopReason =
   | 'complete'
   | 'cancelled'
   | 'budget-exhausted'
-  | 'too-many-failures';
+  | 'too-many-failures'
+  /** The selected model is unreachable on this account (provider allow-list);
+   * retrying won't help, so stop at once with an actionable message. */
+  | 'provider-unavailable';
 
 export interface GenerateResult {
   reason: StopReason;
@@ -344,6 +347,14 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
       }
       consecutiveFailures = 0;
     } catch (err) {
+      // A provider-availability 404 means the account's allow-list excludes
+      // every provider for the *selected* model — every request will 404, so
+      // burning three strikes (and budget) is pointless. Stop at once and
+      // surface the actionable "edit Allowed Providers" message.
+      if (err instanceof OpenRouterProviderError) {
+        notes.push(err.message);
+        return finish('provider-unavailable');
+      }
       consecutiveFailures++;
       notes.push(
         `Rows ${processed + 1}–${processed + batch.length} failed: ${

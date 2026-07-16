@@ -5,6 +5,14 @@
   <!-- App Sandbox is mandatory for Mac App Store / TestFlight builds. -->
   <key>com.apple.security.app-sandbox</key>
   <true/>
+  <!-- V8 JIT-compiles JavaScript; under the App Sandbox the kernel only grants
+       the MAP_JIT executable mapping when the signature carries this. Without
+       it, sandboxed (MAS/TestFlight) builds SIGTRAP at launch on arm64 with
+       Electron 20+. The non-sandboxed DMG build doesn't need it, which is why
+       only the App Store variant crashed. (electron-builder ships this key in
+       its default entitlements; our custom file must re-declare it.) -->
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
   <!-- Must match the provisioning profile (TEAMID.bundleid / TEAMID). -->
   <key>com.apple.application-identifier</key>
   <string>XC6FN96MA8.com.braincells.desktop</string>

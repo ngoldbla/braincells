@@ -96,6 +96,15 @@ export async function recordAttempt(
   }
 }
 
+/**
+ * The daily cap that matches an OpenRouter account's tier. Accounts that have
+ * ever bought $10 of credits read as non-free-tier (`is_free_tier: false` on
+ * `/auth/key`) and get the raised cap; everyone else stays at the free tier's.
+ */
+export function limitForAccount(isFreeTier: boolean): number {
+  return isFreeTier ? FREE_TIER_DAILY_LIMIT : UNLOCKED_DAILY_LIMIT;
+}
+
 /** Set the daily cap (e.g. after the user's one-time $10 unlock). */
 export function setDailyLimit(
   limit: number,

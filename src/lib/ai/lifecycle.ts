@@ -33,6 +33,13 @@ export function describeResult(column: string, result: GenerateResult): string {
       return `${base}; today's free request budget is used up. Reopen this sheet after the budget resets and generation resumes on its own.`;
     case 'too-many-failures':
       return `${base}, then stopped after repeated request failures. ${result.notes.at(-1) ?? ''}`;
+    case 'provider-unavailable':
+      // The note is a complete, actionable sentence (which providers serve the
+      // model and where to edit the account allow-list); lead with it.
+      return (
+        result.notes.at(-1) ??
+        `AI column "${column}": the selected model isn’t reachable on your OpenRouter account.`
+      );
   }
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OpenRouterRequestError } from '../openrouter/client';
+import { OpenRouterProviderError, OpenRouterRequestError } from '../openrouter/client';
 import { batchMaxTokens, type GenerateOptions, generateColumn } from './generate';
 import type { CompletionProvider, CompletionRequest } from './provider';
 
@@ -221,6 +221,24 @@ describe('generateColumn', () => {
     expect(result.reason).toBe('complete');
     expect(result.generated).toBe(3);
     expect(calls).toBe(5); // 2 failures + 3 successes, run not aborted
+  });
+
+  it('stops immediately with an actionable message when the selected model is provider-restricted', async () => {
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        provider: provider(async () => {
+          calls++;
+          throw new OpenRouterProviderError('x/y:free', ['venice'], ['openai']);
+        }, 'openrouter'),
+      }),
+    );
+    // Fatal on the FIRST 404 — no three-strike death spiral against the budget.
+    expect(result.reason).toBe('provider-unavailable');
+    expect(result.generated).toBe(0);
+    expect(calls).toBe(1);
+    expect(result.notes.length).toBe(1);
+    expect(result.notes[0]).toContain('Allowed Providers');
   });
 
   it('does not retry non-transient statuses', async () => {

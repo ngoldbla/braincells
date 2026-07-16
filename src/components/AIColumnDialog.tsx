@@ -6,7 +6,13 @@ import { getBudget, remaining } from '@/lib/ai/budget';
 import { isLocalModel, LOCAL_MODELS, localModelsAvailable } from '@/lib/ai/local';
 import { extractRefs } from '@/lib/ai/template';
 import type { ColumnInfo } from '@/lib/duckdb/types';
-import { listFreeModels, type OpenRouterModel } from '@/lib/openrouter/client';
+import { isPaidEligible } from '@/lib/openrouter/account';
+import {
+  isFreeModel,
+  listModels,
+  modelPriceLabel,
+  type OpenRouterModel,
+} from '@/lib/openrouter/client';
 import { getStoredKey } from '@/lib/openrouter/connection';
 import { Modal } from './Modal';
 
@@ -39,6 +45,9 @@ export function AIColumnDialog({
 }) {
   const hasKey = useMemo(() => getStoredKey() !== null, []);
   const canUseLocal = useMemo(() => localModelsAvailable(), []);
+  // A credited account (detected from /auth/key on connect) may pick paid
+  // models; a free account only sees the :free tier to avoid errors it can't pay past.
+  const paidEligible = useMemo(() => isPaidEligible(), []);
   const [name, setName] = useState(existing?.column ?? '');
   const [template, setTemplate] = useState(existing?.template ?? '');
   const [model, setModel] = useState(existing?.model ?? '');
@@ -68,9 +77,12 @@ export function AIColumnDialog({
       return;
     }
     let stale = false;
-    listFreeModels()
-      .then((list) => {
+    listModels()
+      .then((all) => {
         if (stale) return;
+        // Free users only see the free tier; credited users get the whole
+        // catalog (paid models are gated in the dropdown below).
+        const list = paidEligible ? all : all.filter(isFreeModel);
         setModels(list);
         setModel((current) => {
           if (current) return current;
@@ -82,7 +94,9 @@ export function AIColumnDialog({
           ) {
             return last;
           }
-          return list[0]?.id ?? '';
+          // Default to the first free model so nobody lands on a paid model by
+          // accident; fall back to the first of whatever's available.
+          return list.find(isFreeModel)?.id ?? list[0]?.id ?? '';
         });
       })
       .catch((err) => {
@@ -97,7 +111,7 @@ export function AIColumnDialog({
     return () => {
       stale = true;
     };
-  }, [hasKey, canUseLocal]);
+  }, [hasKey, canUseLocal, paidEligible]);
 
   // Small on-device models handle the JSON batch format poorly and have no
   // request cap to stretch; default them to single-row requests.
@@ -111,6 +125,12 @@ export function AIColumnDialog({
   }, [localSelected]);
 
   const budget = getBudget();
+  const freeModels = useMemo(() => (models ?? []).filter(isFreeModel), [models]);
+  const paidModels = useMemo(
+    () => (models ?? []).filter((m) => !isFreeModel(m)),
+    [models],
+  );
+  const selectedIsPaid = paidModels.some((m) => m.id === model);
   const refs = extractRefs(template);
   const knownColumns = new Set(columns.map((c) => c.name));
   const unknownRefs = refs.filter((r) => !knownColumns.has(r));
@@ -233,13 +253,26 @@ export function AIColumnDialog({
                 ))}
               </optgroup>
             )}
-            {models && models.length > 0 && (
+            {freeModels.length > 0 && (
               <optgroup label="OpenRouter (free tier)">
-                {models.map((m) => (
+                {freeModels.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name || m.id}
                   </option>
                 ))}
+              </optgroup>
+            )}
+            {paidModels.length > 0 && (
+              <optgroup label="OpenRouter (paid — uses your credits)">
+                {paidModels.map((m) => {
+                  const price = modelPriceLabel(m);
+                  return (
+                    <option key={m.id} value={m.id}>
+                      {m.name || m.id}
+                      {price ? ` — ${price}` : ''}
+                    </option>
+                  );
+                })}
               </optgroup>
             )}
           </select>
@@ -291,6 +324,12 @@ export function AIColumnDialog({
           <p className="text-sm text-muted">
             Runs entirely on this device over WebGPU. The first use downloads the model
             once and caches it in the browser; nothing is sent anywhere.
+          </p>
+        ) : selectedIsPaid ? (
+          <p className="text-sm text-muted">
+            Paid model — each request draws on your OpenRouter credits.{' '}
+            {remaining(budget)} of {budget.limit} requests left in today&apos;s safety
+            cap. Batching {batchSize} rows per request uses fewer.
           </p>
         ) : (
           <p className="text-sm text-muted">

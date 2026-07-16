@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { syncDailyLimitFromAccount } from '@/lib/openrouter/account';
 import { listFreeModels, runTestCompletionOnFreeModels } from '@/lib/openrouter/client';
 import {
   clearKey,
@@ -24,6 +25,14 @@ export function OpenRouterCard() {
   useEffect(() => {
     setKey(getStoredKey());
   }, []);
+
+  // Whenever a key is connected (mount, manual paste, or OAuth return), mirror
+  // the account's OpenRouter tier into the local daily budget: a credited
+  // account gets the higher cap instead of being throttled at the free-tier
+  // number. Best-effort — a failed lookup leaves the conservative cap.
+  useEffect(() => {
+    if (key) void syncDailyLimitFromAccount(key);
+  }, [key]);
 
   const runTest = async () => {
     const apiKey = getStoredKey();
