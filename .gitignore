@@ -33,3 +33,8 @@ electron/embedded.provisionprofile
 
 # Playwright MCP browser artifacts (local only)
 .playwright-mcp/
+
+# fastlane transient output (the beta lane fetches profiles at build time)
+fastlane/report.xml
+fastlane/README.md
+fastlane/*.mobileprovision
