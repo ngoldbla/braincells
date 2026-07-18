@@ -111,6 +111,7 @@ export function SheetGrid({
   columnMeta,
   totalRows,
   dataVersion = 0,
+  revealColumn = null,
   onRenameColumn,
   onDropColumn,
   onConfigureAI,
@@ -124,6 +125,10 @@ export function SheetGrid({
   /** Bump to signal that cell data changed outside the grid (e.g. an AI
    * generation run wrote a batch) — visible pages are refetched. */
   dataVersion?: number;
+  /** Scroll this column into view once (pass a fresh object per request).
+   * Set when a column is created or generation starts on one — on narrow
+   * screens a column appended at the far right is otherwise invisible. */
+  revealColumn?: { name: string } | null;
   onRenameColumn: (name: string) => void;
   onDropColumn: (name: string) => void;
   /** Open the AI column dialog for this column. */
@@ -152,6 +157,19 @@ export function SheetGrid({
   });
   // column name -> row ids the user marked as correct (validate-to-teach).
   const [validations, setValidations] = useState<Map<string, Set<number>>>(new Map());
+
+  // Scroll a just-created (or just-regenerating) column into view: appended
+  // columns land at the far right, which a phone-width viewport never shows.
+  // Each request is a fresh object; it's consumed once, as soon as the
+  // column exists in the schema, so later refreshes don't re-scroll.
+  const revealedRef = useRef<{ name: string } | null>(null);
+  useEffect(() => {
+    if (!revealColumn || revealedRef.current === revealColumn) return;
+    const index = columns.findIndex((c) => c.name === revealColumn.name);
+    if (index === -1) return; // schema refresh hasn't landed yet; retry then
+    revealedRef.current = revealColumn;
+    gridRef.current?.scrollTo(index, 0, 'horizontal');
+  }, [revealColumn, columns]);
 
   // Widths: persisted values from _columns, overlaid with unsaved resizes.
   const [localWidths, setLocalWidths] = useState<Map<string, number>>(new Map());

@@ -692,6 +692,59 @@ try {
   fail('mid-run cell painting', e.message);
 }
 
+// 12c. Phone-width viewport: a new AI column is appended at the far right,
+// past the screen edge — the grid must scroll it into view, or the run
+// finishes invisibly ("20 cells generated" over an unchanged A/B/C grid).
+try {
+  const phone = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  const p = await phone.newPage();
+  await p.addInitScript(() => {
+    globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+    globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+      onProgress('preparing on-device model — 100%');
+      return { complete: async () => 'Springfield' };
+    };
+  });
+  // Fresh context, fresh OPFS: a blank sheet (columns A/B/C, 20 rows), the
+  // user flow from the bug report.
+  await p.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+  await p.waitForSelector('text=No sheets yet', { timeout: 60000 });
+  await p.click('button:has-text("New blank sheet")');
+  await p.click('a:has-text("Untitled sheet")');
+  await p.waitForSelector('canvas', { timeout: 30000 });
+  await p.waitForTimeout(1000);
+
+  await p.click('button:has-text("AI column")');
+  await p.fill('input[placeholder="sentiment"]', 'Cities');
+  await p.fill('textarea', 'Name one large world city.');
+  await p.selectOption(
+    'select[aria-label="Model"]',
+    'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
+  );
+  // The submit button can sit below the fold on a phone viewport; click via
+  // the DOM to sidestep Playwright's viewport actionability check.
+  await p.$eval('button.btn-primary', (el) => el.click());
+  await p.waitForSelector('text=20 cells generated', { timeout: 60000 });
+  await p.waitForTimeout(500);
+
+  // Column A starts at 32px and Cities is the 4th 160px column (ends at
+  // 672px) — visible on a 390px screen only if the grid scrolled right.
+  const scrollLeft = await p.evaluate(
+    () => document.querySelector('.dvn-scroller')?.scrollLeft ?? 0,
+  );
+  if (scrollLeft < 282) {
+    throw new Error(`grid did not scroll the new column into view (${scrollLeft}px)`);
+  }
+  ok('new AI column is scrolled into view on a phone-width viewport');
+  await phone.close();
+} catch (e) {
+  fail('phone-width column reveal', e.message);
+}
+
 // 13. Failure path: an invalid restore zip surfaces an error and leaves the
 // app (and existing sheets) intact
 try {

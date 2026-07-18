@@ -74,6 +74,9 @@ function SheetView() {
   // and paints the new cells mid-run instead of only when the run ends.
   const [dataVersion, setDataVersion] = useState(0);
   const lastGeneratedRef = useRef(0);
+  // A column the grid should scroll into view — new columns are appended at
+  // the far right, off-screen on narrow viewports.
+  const [revealColumn, setRevealColumn] = useState<{ name: string } | null>(null);
 
   const refresh = useCallback(async () => {
     if (!sheetId) return;
@@ -155,6 +158,10 @@ function SheetView() {
         batchSize: config.batchSize,
       });
       await refresh();
+      // Show the user the cells this run is about to fill (a run started
+      // from the dialog is the user's focus; a background auto-resume must
+      // not steal the scroll position).
+      if (!resumed) setRevealColumn({ name: config.column });
       const result = await generateColumn({
         sheetId,
         column: config.column,
@@ -295,7 +302,8 @@ function SheetView() {
             disabled={busy !== null}
             onClick={() =>
               run('add-column', async () => {
-                await addColumn(sheetId);
+                const name = await addColumn(sheetId);
+                setRevealColumn({ name });
               })
             }
           >
@@ -376,6 +384,7 @@ function SheetView() {
           columnMeta={columnMeta}
           totalRows={totalRows}
           dataVersion={dataVersion}
+          revealColumn={revealColumn}
           onError={(text) => setBanner({ kind: 'error', text })}
           onNotice={(text) => setBanner({ kind: 'info', text })}
           onRenameColumn={(name) => setDialog({ kind: 'rename-column', name })}
