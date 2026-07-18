@@ -251,7 +251,12 @@ function SheetView() {
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline bg-canvas px-4 py-2">
+      {/* The grid below composites its own layers (canvas in a sticky
+          scroller); iOS Safari can let those bleed outside the grid's box
+          during momentum scrolling. Keep all chrome in a higher stacking
+          layer (z-10) and clip the grid subtree (z-0 + overflow-hidden) so
+          cells can never paint over the header or banners. */}
+      <header className="relative z-10 flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline bg-canvas px-4 py-2">
         <Link href="/" className="text-sm font-medium text-muted active:text-ink">
           ← Sheets
         </Link>
@@ -308,7 +313,7 @@ function SheetView() {
         <div
           role="status"
           aria-live="polite"
-          className="flex items-center justify-between gap-4 bg-signature-cream px-4 py-2 text-sm text-ink"
+          className="relative z-10 flex items-center justify-between gap-4 bg-signature-cream px-4 py-2 text-sm text-ink"
         >
           <span>
             ✨ Generating &quot;{aiJob.column}&quot;
@@ -337,7 +342,7 @@ function SheetView() {
       {banner && (
         <p
           role={banner.kind === 'error' ? 'alert' : 'status'}
-          className={`flex items-center justify-between gap-4 px-4 py-2 text-sm ${
+          className={`relative z-10 flex items-center justify-between gap-4 px-4 py-2 text-sm ${
             banner.kind === 'error'
               ? 'bg-signature-cream font-medium text-signature-coral'
               : 'bg-signature-mint text-signature-forest'
@@ -352,7 +357,7 @@ function SheetView() {
           </button>
         </p>
       )}
-      <div className="min-h-0 flex-1">
+      <div className="relative z-0 min-h-0 flex-1 overflow-hidden">
         <SheetGrid
           sheetId={sheetId}
           columns={columns}
