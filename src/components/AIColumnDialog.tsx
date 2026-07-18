@@ -59,7 +59,13 @@ export function AIColumnDialog({
   const [name, setName] = useState(existing?.column ?? '');
   const [template, setTemplate] = useState(existing?.template ?? '');
   const [model, setModel] = useState(existing?.model ?? '');
-  const [batchSize, setBatchSize] = useState(10);
+  // Unmetered models get single-row requests from the start (see the effect
+  // below, which only catches mid-dialog switches, not the initial model).
+  const [batchSize, setBatchSize] = useState(
+    existing && (isLocalModel(existing.model) || isEndpointModel(existing.model))
+      ? 1
+      : 10,
+  );
   const [overwrite, setOverwrite] = useState(false);
   const [models, setModels] = useState<OpenRouterModel[] | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);

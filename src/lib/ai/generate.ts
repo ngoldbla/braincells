@@ -27,10 +27,11 @@ import {
   buildListBatchPrompt,
   buildListSinglePrompt,
   buildSinglePrompt,
+  echoBatchSchema,
   extractListValue,
   type FewShotExample,
   MAX_USED_VALUES,
-  parseBatchResponse,
+  parseEchoBatchResponse,
   parseListResponse,
   SINGLE_VALUE_SCHEMA,
   SYSTEM_PROMPT,
@@ -470,21 +471,36 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
           batchMaxTokens(batch.length),
           state,
           report,
-          batchValuesSchema(batch.length),
+          echoBatchSchema(batch.length, refs),
         );
         if (text === null) break;
-        try {
-          const parsed = parseBatchResponse(text, batch.length);
-          await writeResults(batch, parsed);
-        } catch (parseErr) {
-          // The model couldn't hold the array format: retry this batch one
-          // row at a time (costlier but always parseable).
+        // Outputs are matched to rows by their echoed inputs, never trusted
+        // positionally; rows the response couldn't cover are retried one at
+        // a time (costlier but immune to misalignment).
+        const aligned = parseEchoBatchResponse(
+          text,
+          batch.map((r) => r.values),
+          refs,
+        );
+        const matchedRows: PendingRow[] = [];
+        const matchedTexts: string[] = [];
+        const unmatched: PendingRow[] = [];
+        batch.forEach((row, i) => {
+          const value = aligned[i];
+          if (typeof value === 'string') {
+            matchedRows.push(row);
+            matchedTexts.push(value);
+          } else {
+            unmatched.push(row);
+          }
+        });
+        if (matchedRows.length) await writeResults(matchedRows, matchedTexts);
+        if (unmatched.length) {
           notes.push(
-            `Batch of ${batch.length} fell back to single rows: ${
-              parseErr instanceof Error ? parseErr.message : String(parseErr)
-            }`,
+            `${unmatched.length} of ${batch.length} batched rows fell back to single rows — the response couldn't be matched to them.`,
           );
-          for (const row of batch) {
+          let stopRun = false;
+          for (const row of unmatched) {
             if (opts.shouldStop() || (metered && remaining(getBudget()) <= 0)) break;
             const single = await requestWithBudget(
               opts,
@@ -493,9 +509,13 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
               state,
               report,
             );
-            if (single === null) break;
+            if (single === null) {
+              stopRun = true;
+              break;
+            }
             await writeResults([row], [single]);
           }
+          if (stopRun) break;
         }
       }
       consecutiveFailures = 0;
