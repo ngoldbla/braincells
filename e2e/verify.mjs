@@ -115,6 +115,10 @@ await page.addInitScript(() => {
     onProgress('preparing on-device model — 100%');
     return {
       complete: async ({ prompt }) => {
+        // Section 12b installs a gate to hold completions mid-run; a real
+        // on-device model takes seconds per row, so the grid must paint
+        // finished cells while later rows are still generating.
+        if (globalThis.__E2E_LOCAL_GATE) await globalThis.__E2E_LOCAL_GATE();
         const rowsMatch = prompt.match(/# Rows\n(\[.*\])\s*$/s);
         if (rowsMatch) {
           return JSON.stringify(
@@ -608,6 +612,84 @@ try {
   ok('on-device results persisted and present in the CSV export');
 } catch (e) {
   fail('zero-key on-device generation', e.message);
+}
+
+// 12b. Slow on-device runs paint cells as they finish: with the first row
+// answered and the rest gated, the first cell's text must already be on the
+// grid canvas — the bug this guards against showed an empty column until the
+// whole run completed.
+try {
+  await page.evaluate(() => {
+    let calls = 0;
+    const releases = [];
+    globalThis.__E2E_RELEASE_LOCAL = () => {
+      for (const release of releases.splice(0)) release();
+    };
+    globalThis.__E2E_LOCAL_GATE = () => {
+      calls++;
+      if (calls <= 1) return undefined; // first row answers immediately
+      return new Promise((resolve) => releases.push(resolve));
+    };
+  });
+
+  await page.click('button:has-text("AI column")');
+  await page.fill('input[placeholder="sentiment"]', 'streamcol');
+  await page.fill('textarea', 'Echo {{col_a}} slowly.');
+  await page.selectOption(
+    'select[aria-label="Model"]',
+    'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
+  );
+  // Local models default to 1 row per request — one gate call per row.
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=1/3 cells', { timeout: 30000 });
+  await page.waitForTimeout(1000); // give the repaint a beat
+
+  // The grid draws to canvas, so assert by pixels: the streamcol column
+  // (6th data column: col_a, col_b, echo, resume_col, ondevice, streamcol at
+  // 160px each behind the 32px row marker) must contain dark text pixels in
+  // its first data row. An empty cell is white with #dddddd grid lines only.
+  const darkPixels = await page.evaluate(() => {
+    const dpr = window.devicePixelRatio || 1;
+    let most = 0;
+    for (const canvas of document.querySelectorAll('canvas')) {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      const img = ctx.getImageData(
+        Math.round((32 + 5 * 160 + 6) * dpr),
+        Math.round(40 * dpr),
+        Math.round(148 * dpr),
+        Math.round(24 * dpr),
+      );
+      let dark = 0;
+      for (let i = 0; i < img.data.length; i += 4) {
+        if (img.data[i] < 100 && img.data[i + 3] > 200) dark++;
+      }
+      most = Math.max(most, dark);
+    }
+    return most;
+  });
+  if (darkPixels < 30) {
+    throw new Error(
+      `first generated cell not painted mid-run (${darkPixels} dark pixels)`,
+    );
+  }
+  ok('generated cells paint into the grid while the run is still going');
+
+  // Release the held rows until the run completes.
+  const releaseLoop = setInterval(() => {
+    page.evaluate(() => globalThis.__E2E_RELEASE_LOCAL?.()).catch(() => {});
+  }, 250);
+  try {
+    await page.waitForSelector('text=3 cells generated', { timeout: 60000 });
+  } finally {
+    clearInterval(releaseLoop);
+  }
+  await page.evaluate(() => {
+    delete globalThis.__E2E_LOCAL_GATE;
+  });
+  ok('gated on-device run completed after release');
+} catch (e) {
+  fail('mid-run cell painting', e.message);
 }
 
 // 13. Failure path: an invalid restore zip surfaces an error and leaves the
