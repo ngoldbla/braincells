@@ -278,8 +278,10 @@ export function extractListValue(text: string, used?: ReadonlySet<string>): stri
 }
 
 /**
- * Render the user message for an N-row batch: the instruction template once,
- * plus each row's referenced values as JSON, and the required output shape.
+ * Render the user message for an N-row batch. Each reply element must repeat
+ * the row's input values alongside the answer — the echo is what lets the
+ * parser match outputs to rows by content instead of trusting positions,
+ * which a weak model drifts away from mid-batch.
  */
 export function buildBatchPrompt(
   template: string,
@@ -291,18 +293,17 @@ export function buildBatchPrompt(
   const exampleSection = examples.length
     ? [
         '',
-        '# Validated examples (input row → correct output, approved by the user)',
-        ...examples.map(
-          (ex) =>
-            `${JSON.stringify(exampleRowData(refs, ex.values))} → ${JSON.stringify(ex.output)}`,
+        '# Validated examples (row values plus the correct "output", approved by the user)',
+        ...examples.map((ex) =>
+          JSON.stringify({ ...exampleRowData(refs, ex.values), output: ex.output }),
         ),
       ]
     : [];
   return [
     `Apply the instruction below independently to each of the ${rows.length} rows.`,
-    `Reply with JSON: {"values": [...]} holding exactly ${rows.length} strings —`,
-    'element i is the output for row i. Output raw JSON only: no explanations,',
-    'no code fences.',
+    `Reply with JSON: {"values": [...]} holding exactly ${rows.length} objects —`,
+    'each object repeats one row\'s values exactly as given and adds "output":',
+    'your answer for that row. Output raw JSON only: no explanations, no code fences.',
     '',
     '# Instruction (per row; {{name}} refers to that row\'s "name" value)',
     template,
@@ -314,25 +315,133 @@ export function buildBatchPrompt(
 }
 
 /**
- * Parse a batch response into exactly `count` strings, tolerating code fences
- * and prose around the array. Throws if the response doesn't contain a JSON
- * array of the right length — the caller then falls back to single-row mode.
+ * JSON schema for an echoing batch response: each element repeats the row's
+ * referenced values and adds the answer under "output".
  */
-export function parseBatchResponse(text: string, count: number): string[] {
-  const start = text.indexOf('[');
-  const end = text.lastIndexOf(']');
-  if (start === -1 || end === -1 || end <= start) {
-    throw new Error('Batch response contained no JSON array');
-  }
+export function echoBatchSchema(count: number, refs: string[]): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: {
+      values: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            ...Object.fromEntries(
+              refs.map((r) => [r, { type: ['string', 'number', 'boolean', 'null'] }]),
+            ),
+            output: { type: 'string' },
+          },
+          required: [...refs.filter((r) => r !== 'output'), 'output'],
+          additionalProperties: false,
+        },
+        minItems: count,
+        maxItems: count,
+      },
+    },
+    required: ['values'],
+    additionalProperties: false,
+  };
+}
+
+/** The response's values array, raw: {"values": […]}, a bare array, or the
+ * outermost bracketed array inside prose/fences. */
+function extractRawArray(text: string): unknown[] | null {
+  const trimmed = text.trim();
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text.slice(start, end + 1));
+    parsed = JSON.parse(trimmed);
   } catch {
-    throw new Error('Batch response array is not valid JSON');
+    const start = trimmed.indexOf('[');
+    const end = trimmed.lastIndexOf(']');
+    if (start === -1 || end <= start) return null;
+    try {
+      parsed = JSON.parse(trimmed.slice(start, end + 1));
+    } catch {
+      return null;
+    }
   }
-  if (!Array.isArray(parsed)) throw new Error('Batch response is not an array');
-  if (parsed.length !== count) {
-    throw new Error(`Batch response has ${parsed.length} items, expected ${count}`);
+  if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const values = (parsed as Record<string, unknown>).values;
+    return Array.isArray(values) ? values : null;
   }
-  return parsed.map((v) => (typeof v === 'string' ? v : JSON.stringify(v)));
+  return Array.isArray(parsed) ? parsed : null;
+}
+
+/**
+ * Parse an echoing batch response into an array aligned to `rows` (null =
+ * no trustworthy value for that row). Never throws. Outputs are assigned by
+ * matching each element's echoed input values to a row — never by position —
+ * so a model that drifts or skips mid-batch produces blanks, not values
+ * landing on the wrong rows. A plain string array of the right length is
+ * accepted positionally as a last resort (the pre-echo reply shape), unless
+ * it mostly parrots the input values back — the signature of a degenerated
+ * model echoing the row list.
+ */
+export function parseEchoBatchResponse(
+  text: string,
+  rows: Record<string, CellValue | undefined>[],
+  refs: string[],
+): (string | null)[] {
+  const out: (string | null)[] = rows.map(() => null);
+  const items = extractRawArray(text);
+  if (!items) return out;
+  // A column literally named "output" would collide with the answer field;
+  // leave it out of the echo key (matching degrades gracefully).
+  const echoRefs = refs.filter((r) => r !== 'output');
+  const echoKey = (values: Record<string, unknown>): string =>
+    echoRefs
+      .map((r) =>
+        String(values[r] ?? '')
+          .trim()
+          .toLowerCase(),
+      )
+      .join('\x1f');
+  let matched = 0;
+  if (echoRefs.length) {
+    // Row indexes still waiting for a value, per input key: duplicate input
+    // values are consumed in order.
+    const waiting = new Map<string, number[]>();
+    rows.forEach((row, i) => {
+      const key = echoKey(row);
+      const queue = waiting.get(key);
+      if (queue) queue.push(i);
+      else waiting.set(key, [i]);
+    });
+    for (const item of items) {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+      const el = item as Record<string, unknown>;
+      if (typeof el.output !== 'string' || el.output.trim() === '') continue;
+      const rowIndex = waiting.get(echoKey(el))?.shift();
+      if (rowIndex === undefined) continue;
+      out[rowIndex] = el.output;
+      matched++;
+    }
+  }
+  if (matched > 0) return out;
+  if (items.length !== rows.length) return out;
+  if (!items.every((v): v is string => typeof v === 'string')) return out;
+  if (echoRefs.length) {
+    // Echo-drift guard: a degenerated model parrots the input list back as
+    // "Rome, Italy"-style lines, shifted. An output that begins with SOME
+    // OTHER row's input (and not its own) is that signature; a real answer
+    // mentioning its own row's value is not. Half or more → distrust the
+    // whole array.
+    const norm = (v: unknown) =>
+      String(v ?? '')
+        .trim()
+        .toLowerCase();
+    const rowInputs = rows.map((row) =>
+      echoRefs.map((r) => norm(row[r])).filter((v) => v.length >= 2),
+    );
+    const echoes = items.filter((item, i) => {
+      const output = norm(item);
+      const startsWithRow = (j: number) =>
+        rowInputs[j]?.some((v) => output.startsWith(v)) ?? false;
+      if (startsWithRow(i)) return false;
+      return rows.some((_, j) => j !== i && startsWithRow(j));
+    }).length;
+    if (echoes * 2 >= items.length) return out;
+  }
+  return items.slice();
 }

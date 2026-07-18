@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenRouterProviderError, OpenRouterRequestError } from '../openrouter/client';
-import { batchValuesSchema, SINGLE_VALUE_SCHEMA } from './batch';
+import { batchValuesSchema, echoBatchSchema, SINGLE_VALUE_SCHEMA } from './batch';
 import { batchMaxTokens, type GenerateOptions, generateColumn } from './generate';
 import type { CompletionProvider, CompletionRequest } from './provider';
 
@@ -337,12 +337,12 @@ describe('generateColumn', () => {
     expect(schemas).toEqual([batchValuesSchema(2), SINGLE_VALUE_SCHEMA]);
   });
 
-  it('sends the values schema for row-transform batches but none for singles', async () => {
+  it('sends the echo schema for row-transform batches but none for singles', async () => {
     inputs = { A: ['x', 'y', 'z'] };
     const schemas: (Record<string, unknown> | undefined)[] = [];
     await generateColumn(
       options({
-        template: 'Echo {{A}}',
+        template: 'Number {{A}}',
         batchSize: 3,
         provider: provider(async (req) => {
           schemas.push(req.responseSchema);
@@ -350,7 +350,7 @@ describe('generateColumn', () => {
         }),
       }),
     );
-    expect(schemas).toEqual([batchValuesSchema(3)]);
+    expect(schemas).toEqual([echoBatchSchema(3, ['A'])]);
 
     cells = [null, null, null];
     schemas.length = 0;
@@ -365,6 +365,49 @@ describe('generateColumn', () => {
       }),
     );
     expect(schemas).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('matches batch outputs to rows by echoed input, not position', async () => {
+    inputs = { A: ['Rome', 'Paris', 'Cairo'] };
+    const result = await generateColumn(
+      options({
+        template: 'A famous monument in {{A}}',
+        batchSize: 3,
+        provider: provider(async (req) =>
+          req.prompt.includes('# Rows')
+            ? // The model answers out of order and skips Paris entirely.
+              '{"values":[{"A":"Cairo","output":"Pyramids"},{"A":"Rome","output":"Colosseum"}]}'
+            : 'Eiffel Tower',
+        ),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(cells).toEqual(['Colosseum', 'Eiffel Tower', 'Pyramids']);
+    expect(result.notes.join(' ')).toContain('1 of 3');
+  });
+
+  it('rejects a batch that parrots the inputs back one row late (echo drift)', async () => {
+    inputs = { A: ['Rome', 'Sao Paulo', 'Tehran'] };
+    let batchCalls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'A famous monument in {{A}}',
+        batchSize: 3,
+        provider: provider(async (req) => {
+          if (req.prompt.includes('# Rows')) {
+            batchCalls++;
+            // The screenshot failure: plain array echoing the previous row's
+            // input instead of answering — positionally shaped, content junk.
+            return '["Colosseum", "rome", "sao paulo"]';
+          }
+          return 'a real monument';
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(batchCalls).toBe(1);
+    // Nothing misassigned: every row was retried individually instead.
+    expect(cells).toEqual(['a real monument', 'a real monument', 'a real monument']);
   });
 
   it('never regenerates validated cells', async () => {

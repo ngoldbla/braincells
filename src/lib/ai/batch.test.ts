@@ -5,9 +5,10 @@ import {
   buildListBatchPrompt,
   buildListSinglePrompt,
   buildSinglePrompt,
+  echoBatchSchema,
   extractListValue,
   MAX_USED_VALUES,
-  parseBatchResponse,
+  parseEchoBatchResponse,
   parseListResponse,
   SINGLE_VALUE_SCHEMA,
 } from './batch';
@@ -19,7 +20,8 @@ describe('buildBatchPrompt', () => {
       { comment: 'awful' },
     ]);
     expect(prompt).toContain('Classify {{comment}}');
-    expect(prompt).toContain('exactly 2 strings');
+    expect(prompt).toContain('exactly 2 objects');
+    expect(prompt).toContain('adds "output"');
     expect(prompt).toContain('[{"comment":"great"},{"comment":"awful"}]');
   });
 
@@ -44,8 +46,8 @@ describe('buildBatchPrompt', () => {
       ],
     );
     expect(prompt).toContain('# Validated examples');
-    expect(prompt).toContain('{"comment":"great"} → "positive"');
-    expect(prompt).toContain('{"comment":"awful"} → "negative"');
+    expect(prompt).toContain('{"comment":"great","output":"positive"}');
+    expect(prompt).toContain('{"comment":"awful","output":"negative"}');
     expect(prompt).not.toContain('hidden');
     // The rows section must stay last so batch parsing conventions hold.
     expect(prompt.indexOf('# Validated examples')).toBeLessThan(prompt.indexOf('# Rows'));
@@ -246,33 +248,123 @@ describe('parseListResponse', () => {
   });
 });
 
-describe('parseBatchResponse', () => {
-  it('parses a plain JSON array', () => {
-    expect(parseBatchResponse('["x", "y"]', 2)).toEqual(['x', 'y']);
+describe('echoBatchSchema', () => {
+  it('describes objects echoing each ref plus the output', () => {
+    expect(echoBatchSchema(2, ['A'])).toEqual({
+      type: 'object',
+      properties: {
+        values: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              A: { type: ['string', 'number', 'boolean', 'null'] },
+              output: { type: 'string' },
+            },
+            required: ['A', 'output'],
+            additionalProperties: false,
+          },
+          minItems: 2,
+          maxItems: 2,
+        },
+      },
+      required: ['values'],
+      additionalProperties: false,
+    });
+  });
+});
+
+describe('parseEchoBatchResponse', () => {
+  const rows = [{ A: 'Rome' }, { A: 'Paris' }, { A: 'Cairo' }];
+
+  it('assigns outputs by echoed input, regardless of element order', () => {
+    const text = JSON.stringify({
+      values: [
+        { A: 'Cairo', output: 'Pyramids' },
+        { A: 'rome', output: 'Colosseum' }, // case-insensitive match
+        { A: 'Paris', output: 'Eiffel Tower' },
+      ],
+    });
+    expect(parseEchoBatchResponse(text, rows, ['A'])).toEqual([
+      'Colosseum',
+      'Eiffel Tower',
+      'Pyramids',
+    ]);
   });
 
-  it('parses the {"values": …} wrapper the prompts now ask for', () => {
-    expect(parseBatchResponse('{"values": ["x", "y"]}', 2)).toEqual(['x', 'y']);
+  it('tolerates code fences and prose around the array', () => {
+    const text = 'Sure:\n```json\n[{"A":"Rome","output":"Colosseum"}]\n```';
+    expect(parseEchoBatchResponse(text, rows, ['A'])).toEqual(['Colosseum', null, null]);
   });
 
-  it('tolerates code fences and surrounding prose', () => {
-    const text = 'Here you go:\n```json\n["positive", "negative"]\n```\nDone!';
-    expect(parseBatchResponse(text, 2)).toEqual(['positive', 'negative']);
+  it('leaves rows null when the echo does not match any row (drift)', () => {
+    const text = JSON.stringify({
+      values: [
+        { A: 'Rome', output: 'Colosseum' },
+        { A: 'Atlantis', output: 'Paris, France' }, // drifted echo → no row
+        { A: 'Cairo', output: 'Pyramids' },
+      ],
+    });
+    expect(parseEchoBatchResponse(text, rows, ['A'])).toEqual([
+      'Colosseum',
+      null,
+      'Pyramids',
+    ]);
   });
 
-  it('stringifies non-string elements', () => {
-    expect(parseBatchResponse('[1, {"a":2}]', 2)).toEqual(['1', '{"a":2}']);
+  it('consumes duplicate input values in order', () => {
+    const dup = [{ A: 'x' }, { A: 'x' }];
+    const text = '[{"A":"x","output":"first"},{"A":"x","output":"second"}]';
+    expect(parseEchoBatchResponse(text, dup, ['A'])).toEqual(['first', 'second']);
   });
 
-  it('rejects length mismatches', () => {
-    expect(() => parseBatchResponse('["only one"]', 2)).toThrow('expected 2');
+  it('accepts a clean plain string array positionally as a last resort', () => {
+    expect(parseEchoBatchResponse('["a","b","c"]', rows, ['A'])).toEqual(['a', 'b', 'c']);
   });
 
-  it('rejects responses without an array', () => {
-    expect(() => parseBatchResponse('positive', 1)).toThrow('no JSON array');
+  it('rejects a plain array that mostly parrots the inputs back', () => {
+    expect(parseEchoBatchResponse('["Colosseum","rome","paris"]', rows, ['A'])).toEqual([
+      null,
+      null,
+      null,
+    ]);
   });
 
-  it('rejects malformed JSON', () => {
-    expect(() => parseBatchResponse('["unterminated', 1)).toThrow();
+  it('rejects the shifted "City, Country" echo from the bug report', () => {
+    const cities = [{ A: 'Rome' }, { A: 'Sao Paulo' }, { A: 'Tehran' }];
+    const drifted = '["Colosseum", "Rome, Italy", "Sao Paulo, Brazil"]';
+    expect(parseEchoBatchResponse(drifted, cities, ['A'])).toEqual([null, null, null]);
+  });
+
+  it('keeps answers that merely mention their own row value', () => {
+    const cities = [{ A: 'Rome' }, { A: 'Paris' }];
+    const fine = '["Rome, home of the Colosseum", "Paris has the Eiffel Tower"]';
+    expect(parseEchoBatchResponse(fine, cities, ['A'])).toEqual([
+      'Rome, home of the Colosseum',
+      'Paris has the Eiffel Tower',
+    ]);
+  });
+
+  it('rejects a plain array of the wrong length', () => {
+    expect(parseEchoBatchResponse('["a","b"]', rows, ['A'])).toEqual([null, null, null]);
+  });
+
+  it('returns all null for prose or malformed JSON', () => {
+    expect(parseEchoBatchResponse('sorry, no JSON here', rows, ['A'])).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(parseEchoBatchResponse('[{"A":"Rome","output":', rows, ['A'])).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('ignores elements with a missing or blank output', () => {
+    const text =
+      '[{"A":"Rome","output":""},{"A":"Paris"},{"A":"Cairo","output":"Pyramids"}]';
+    expect(parseEchoBatchResponse(text, rows, ['A'])).toEqual([null, null, 'Pyramids']);
   });
 });
