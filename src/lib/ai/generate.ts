@@ -14,6 +14,7 @@
  */
 import {
   countPendingRows,
+  getDistinctColumnValues,
   getPendingRows,
   getRowsByIds,
   getValidatedRowIds,
@@ -22,8 +23,12 @@ import {
 import { OpenRouterProviderError, OpenRouterRequestError } from '../openrouter/client';
 import {
   buildBatchPrompt,
+  buildListBatchPrompt,
+  buildListSinglePrompt,
   buildSinglePrompt,
+  extractListValue,
   type FewShotExample,
+  MAX_USED_VALUES,
   parseBatchResponse,
   SYSTEM_PROMPT,
 } from './batch';
@@ -226,6 +231,31 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   };
   const target = await countPendingRows(opts.sheetId, opts.column, pendingFilter);
   const examples = await collectExamples(opts, validatedIds);
+  // A template with no {{refs}} is a request to *enumerate* — "names of dog
+  // breeds" means one distinct value per row, not the same full list in every
+  // cell. List mode prompts for N distinct values and carries the values
+  // generated so far as a "do not repeat" set.
+  const listMode = refs.length === 0;
+  const usedValues: string[] = [];
+  const usedKeys = new Set<string>();
+  let duplicates = 0;
+  const rememberUsed = (value: string): boolean => {
+    const key = value.trim().toLowerCase();
+    if (!key) return false;
+    if (usedKeys.has(key)) return true;
+    usedKeys.add(key);
+    usedValues.push(value);
+    return false;
+  };
+  if (listMode) {
+    // Values already in the column must not repeat. When overwriting, only
+    // validated cells survive the run — everything else is about to be
+    // replaced, so excluding it would be wrong.
+    const seed = opts.overwrite
+      ? examples.map((ex) => ex.output)
+      : await getDistinctColumnValues(opts.sheetId, opts.column, MAX_USED_VALUES);
+    for (const value of seed) rememberUsed(value);
+  }
   const notes: string[] = [];
   if (refs.length) {
     const withBlankInputs =
@@ -272,6 +302,14 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
       rowId: row.rowId,
       value: texts[i]?.trim() || null,
     }));
+    if (listMode) {
+      // Duplicates are noted, not blanked: prompt-side exclusion is the
+      // mechanism, and nulling them would strand cells forever with a model
+      // that repeats itself.
+      for (const u of updates) {
+        if (u.value !== null && rememberUsed(u.value)) duplicates++;
+      }
+    }
     const { promotedColumn } = await updateColumnCells(
       opts.sheetId,
       opts.column,
@@ -283,6 +321,11 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   };
 
   const finish = (reason: StopReason): GenerateResult => {
+    if (duplicates > 0) {
+      notes.push(
+        `${duplicates} duplicate value${duplicates === 1 ? '' : 's'} generated; rerun with overwrite (or a stronger model) for fully distinct results.`,
+      );
+    }
     if (emptyOutputs > 0) {
       notes.push(
         `${emptyOutputs} row${emptyOutputs === 1 ? '' : 's'} got an empty response and stayed blank; a future run retries them.`,
@@ -321,28 +364,33 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
         if (!row) continue;
         const text = await requestWithBudget(
           opts,
-          buildSinglePrompt(opts.template, row.values, examples),
+          listMode
+            ? buildListSinglePrompt(opts.template, usedValues)
+            : buildSinglePrompt(opts.template, row.values, examples),
           undefined,
           state,
           report,
         );
         if (text === null) break;
-        await writeResults(batch, [text]);
+        await writeResults(batch, [listMode ? extractListValue(text) : text]);
       } else {
         const text = await requestWithBudget(
           opts,
-          buildBatchPrompt(
-            opts.template,
-            batch.map((r) => r.values),
-            examples,
-          ),
+          listMode
+            ? buildListBatchPrompt(opts.template, batch.length, usedValues)
+            : buildBatchPrompt(
+                opts.template,
+                batch.map((r) => r.values),
+                examples,
+              ),
           batchMaxTokens(batch.length),
           state,
           report,
         );
         if (text === null) break;
         try {
-          await writeResults(batch, parseBatchResponse(text, batch.length));
+          const parsed = parseBatchResponse(text, batch.length);
+          await writeResults(batch, listMode ? parsed.map(extractListValue) : parsed);
         } catch (parseErr) {
           // The model couldn't hold the array format: retry this batch one
           // row at a time (costlier but always parseable).
@@ -353,15 +401,20 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
           );
           for (const row of batch) {
             if (opts.shouldStop() || (metered && remaining(getBudget()) <= 0)) break;
+            // In list mode the exclusion list grows between these requests
+            // (writeResults records each value), so the fallback never
+            // degenerates into N identical prompts.
             const single = await requestWithBudget(
               opts,
-              buildSinglePrompt(opts.template, row.values, examples),
+              listMode
+                ? buildListSinglePrompt(opts.template, usedValues)
+                : buildSinglePrompt(opts.template, row.values, examples),
               undefined,
               state,
               report,
             );
             if (single === null) break;
-            await writeResults([row], [single]);
+            await writeResults([row], [listMode ? extractListValue(single) : single]);
           }
         }
       }

@@ -12,6 +12,7 @@ import { type GenerateProgress, generateColumn } from '@/lib/ai/generate';
 import { describeResult, jobStatusFor, resumeQueuedJobs } from '@/lib/ai/lifecycle';
 import { isLocalModel } from '@/lib/ai/local';
 import { createProvider } from '@/lib/ai/provider';
+import { extractRefs } from '@/lib/ai/template';
 import {
   addColumn,
   appendRows,
@@ -24,6 +25,7 @@ import {
   getSheet,
   renameColumn,
   renameSheet,
+  reusableBlankColumn,
   setColumnConfig,
   setJobStatus,
   subscribeEngineIssues,
@@ -144,7 +146,18 @@ function SheetView() {
     aiAbortRef.current = abort;
     setAiJob({ column: config.column, progress: null });
     try {
-      if (isNew) await addColumn(sheetId, config.column);
+      if (isNew) {
+        // On a factory-fresh blank sheet, a list-style prompt (no {{refs}})
+        // fills the existing empty first column instead of appending a
+        // fourth column to an otherwise blank grid. Templates with refs
+        // keep their referenced columns intact.
+        const reusable =
+          extractRefs(config.template).length === 0
+            ? await reusableBlankColumn(sheetId)
+            : null;
+        if (reusable) await renameColumn(sheetId, reusable, config.column);
+        else await addColumn(sheetId, config.column);
+      }
       if (!resumed) {
         await setColumnConfig(sheetId, config.column, {
           kind: 'ai',

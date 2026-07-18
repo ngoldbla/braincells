@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  allDefaultColumnNames,
   defaultColumnName,
   ident,
   lit,
@@ -43,6 +44,18 @@ describe('defaultColumnName', () => {
     expect(defaultColumnName(27)).toBe('AB');
     expect(defaultColumnName(701)).toBe('ZZ');
     expect(defaultColumnName(702)).toBe('AAA');
+  });
+});
+
+describe('allDefaultColumnNames', () => {
+  it('accepts factory names in order', () => {
+    expect(allDefaultColumnNames(['A', 'B', 'C'])).toBe(true);
+    expect(allDefaultColumnNames(['A'])).toBe(true);
+  });
+  it('rejects renamed, reordered, or empty column sets', () => {
+    expect(allDefaultColumnNames(['A', 'name'])).toBe(false);
+    expect(allDefaultColumnNames(['B', 'A'])).toBe(false);
+    expect(allDefaultColumnNames([])).toBe(false);
   });
 });
 
