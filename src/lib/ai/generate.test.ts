@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenRouterProviderError, OpenRouterRequestError } from '../openrouter/client';
+import { batchValuesSchema, SINGLE_VALUE_SCHEMA } from './batch';
 import { batchMaxTokens, type GenerateOptions, generateColumn } from './generate';
 import type { CompletionProvider, CompletionRequest } from './provider';
 
@@ -110,10 +111,13 @@ describe('batchMaxTokens', () => {
 
 describe('generateColumn', () => {
   it('fills every pending cell and completes', async () => {
-    const result = await generateColumn(options({}));
+    let calls = 0;
+    const result = await generateColumn(
+      options({ provider: provider(async () => `v${++calls}`) }),
+    );
     expect(result.reason).toBe('complete');
     expect(result.generated).toBe(3);
-    expect(cells).toEqual(['value', 'value', 'value']);
+    expect(cells).toEqual(['v1', 'v2', 'v3']);
   });
 
   it('skips rows whose referenced inputs are all empty instead of hallucinating', async () => {
@@ -231,13 +235,77 @@ describe('generateColumn', () => {
     expect(prompts[0]).toContain('"Labrador"');
   });
 
-  it('notes duplicate list-mode values instead of blanking them', async () => {
+  it('leaves duplicate list-mode answers blank instead of writing repeats', async () => {
+    let calls = 0;
     const result = await generateColumn(
-      options({ template: 'names of dog breeds' }), // provider always says 'value'
+      options({
+        template: 'names of dog breeds',
+        provider: provider(async () => {
+          calls++;
+          return 'value'; // the model repeats itself despite the exclusion list
+        }),
+      }),
+    );
+    expect(result.generated).toBe(1);
+    expect(cells).toEqual(['value', null, null]);
+    expect(calls).toBe(5); // 1 write + 2 bounded attempts for each blank row
+    expect(result.notes.join(' ')).toContain('blank');
+  });
+
+  it('stops asking after consecutive rows yield no fresh value', async () => {
+    cells = [null, null, null, null, null, null];
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        provider: provider(async () => {
+          calls++;
+          return 'value';
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(cells).toEqual(['value', null, null, null, null, null]);
+    // Row 1 writes; rows 2–4 burn 2 attempts each; rows 5–6 are never asked.
+    expect(calls).toBe(7);
+    expect(result.notes.join(' ')).toContain('distinct');
+  });
+
+  it('salvages a count-headed plain list instead of writing the count (the "10"/"190" bug)', async () => {
+    const result = await generateColumn(
+      options({
+        template: 'names of cities',
+        batchSize: 10,
+        provider: provider(async () => '10\nTokyo\nParis\nLondon'),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(cells).toEqual(['Tokyo', 'Paris', 'London']);
+    expect(result.notes).toEqual([]);
+  });
+
+  it('never writes a bare count from single list-mode responses (the "4" bug)', async () => {
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 1,
+        provider: provider(async () => '4\nPug\nBeagle\nCorgi'),
+      }),
     );
     expect(result.generated).toBe(3);
-    expect(cells).toEqual(['value', 'value', 'value']);
-    expect(result.notes.join(' ')).toContain('2 duplicate values');
+    expect(cells).toEqual(['Pug', 'Beagle', 'Corgi']);
+  });
+
+  it('consumes only as many batch values as there are rows', async () => {
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 10,
+        provider: provider(async () => '["a","b","c","d","e"]'),
+      }),
+    );
+    expect(result.generated).toBe(3);
+    expect(cells).toEqual(['a', 'b', 'c']);
   });
 
   it('strips enumeration from a list-mode single response', async () => {
@@ -249,13 +317,63 @@ describe('generateColumn', () => {
       }),
     );
     expect(result.generated).toBe(3);
-    expect(cells[0]).toBe('Labrador');
+    // Each row takes the first entry it hasn't used yet.
+    expect(cells).toEqual(['Labrador', 'Poodle', 'Pug']);
+  });
+
+  it('sends a values schema with list batches and a value schema with singles', async () => {
+    const schemas: (Record<string, unknown> | undefined)[] = [];
+    await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 2,
+        provider: provider(async (req) => {
+          schemas.push(req.responseSchema);
+          return schemas.length === 1 ? '{"values":["a","b"]}' : '{"value":"c"}';
+        }),
+      }),
+    );
+    expect(cells).toEqual(['a', 'b', 'c']);
+    expect(schemas).toEqual([batchValuesSchema(2), SINGLE_VALUE_SCHEMA]);
+  });
+
+  it('sends the values schema for row-transform batches but none for singles', async () => {
+    inputs = { A: ['x', 'y', 'z'] };
+    const schemas: (Record<string, unknown> | undefined)[] = [];
+    await generateColumn(
+      options({
+        template: 'Echo {{A}}',
+        batchSize: 3,
+        provider: provider(async (req) => {
+          schemas.push(req.responseSchema);
+          return '{"values":["1","2","3"]}';
+        }),
+      }),
+    );
+    expect(schemas).toEqual([batchValuesSchema(3)]);
+
+    cells = [null, null, null];
+    schemas.length = 0;
+    await generateColumn(
+      options({
+        template: 'Echo {{A}}',
+        batchSize: 1,
+        provider: provider(async (req) => {
+          schemas.push(req.responseSchema);
+          return 'ok';
+        }),
+      }),
+    );
+    expect(schemas).toEqual([undefined, undefined, undefined]);
   });
 
   it('never regenerates validated cells', async () => {
     cells = [null, 'approved', null];
     validatedIds = [1];
-    const result = await generateColumn(options({}));
+    let calls = 0;
+    const result = await generateColumn(
+      options({ provider: provider(async () => `v${++calls}`) }),
+    );
     expect(result.generated).toBe(2);
     expect(cells[1]).toBe('approved');
   });
@@ -326,7 +444,7 @@ describe('generateColumn', () => {
         provider: provider(async () => {
           served++;
           if (served === 2) stop = true;
-          return 'v';
+          return `v${served}`;
         }),
       }),
     );
@@ -334,10 +452,12 @@ describe('generateColumn', () => {
     expect(result.generated).toBe(2);
   });
 
-  it('falls back to single rows when a batch response cannot be parsed', async () => {
+  it('falls back to single rows when a row-transform batch cannot be parsed', async () => {
+    inputs = { A: ['a', 'b', 'c'] };
     const prompts: string[] = [];
     const result = await generateColumn(
       options({
+        template: 'Use {{A}}',
         batchSize: 3,
         provider: provider(async (req) => {
           prompts.push(req.prompt);
@@ -350,6 +470,26 @@ describe('generateColumn', () => {
     expect(result.generated).toBe(3);
     expect(result.notes.join(' ')).toContain('fell back to single rows');
     expect(cells).toEqual(['single', 'single', 'single']);
+  });
+
+  it('falls back to single rows when a list batch holds no usable values', async () => {
+    const prompts: string[] = [];
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 3,
+        provider: provider(async (req) => {
+          prompts.push(req.prompt);
+          calls++;
+          return calls === 1 ? 'sorry, no JSON here' : `breed ${calls}`;
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(result.generated).toBe(3);
+    expect(result.notes.join(' ')).toContain('fell back to single rows');
+    expect(cells).toEqual(['breed 2', 'breed 3', 'breed 4']);
   });
 
   it('passes a scaled maxTokens for batch requests', async () => {
@@ -374,7 +514,7 @@ describe('generateColumn', () => {
         provider: provider(async () => {
           calls++;
           if (calls <= 2) throw new OpenRouterRequestError(502, 'bad gateway');
-          return 'recovered';
+          return `recovered ${calls}`;
         }, 'openrouter'),
       }),
     );

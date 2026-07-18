@@ -178,7 +178,14 @@ const APP_HEADERS = {
 export async function runCompletion(
   apiKey: string,
   model: string,
-  opts: { system?: string; prompt: string; maxTokens?: number; signal?: AbortSignal },
+  opts: {
+    system?: string;
+    prompt: string;
+    maxTokens?: number;
+    /** JSON schema for OpenRouter structured outputs (response_format). */
+    responseSchema?: Record<string, unknown>;
+    signal?: AbortSignal;
+  },
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
   const messages: { role: string; content: string }[] = [];
@@ -195,6 +202,14 @@ export async function runCompletion(
       model,
       messages,
       max_tokens: opts.maxTokens ?? 2048,
+      ...(opts.responseSchema
+        ? {
+            response_format: {
+              type: 'json_schema',
+              json_schema: { name: 'cells', strict: true, schema: opts.responseSchema },
+            },
+          }
+        : {}),
     }),
     signal: opts.signal,
   });

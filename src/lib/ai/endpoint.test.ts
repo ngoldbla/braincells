@@ -67,18 +67,47 @@ describe('completeViaEndpoint', () => {
     expect(body.max_tokens).toBe(64);
   });
 
-  it('surfaces HTTP failures with the response detail', async () => {
+  it('sends a json_schema response_format only when a schema is given', async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+          status: 200,
+        }),
+    );
+    const schema = { type: 'object' };
+    await completeViaEndpoint(
+      'endpoint/x',
+      { system: 's', prompt: 'p', responseSchema: schema },
+      DEFAULT_ENDPOINT_URL,
+      fetchMock,
+    );
+    await completeViaEndpoint(
+      'endpoint/x',
+      { system: 's', prompt: 'p' },
+      DEFAULT_ENDPOINT_URL,
+      fetchMock,
+    );
+    const withSchema = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(withSchema.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: { name: 'cells', strict: true, schema },
+    });
+    const without = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(without.response_format).toBeUndefined();
+  });
+
+  it('surfaces HTTP failures with the response detail and status', async () => {
     const fetchMock = vi.fn(
       async () => new Response('model not loaded', { status: 500 }),
     );
-    await expect(
-      completeViaEndpoint(
-        'endpoint/x',
-        { system: 's', prompt: 'p' },
-        DEFAULT_ENDPOINT_URL,
-        fetchMock,
-      ),
-    ).rejects.toThrow('model not loaded');
+    const failure = completeViaEndpoint(
+      'endpoint/x',
+      { system: 's', prompt: 'p' },
+      DEFAULT_ENDPOINT_URL,
+      fetchMock,
+    );
+    await expect(failure).rejects.toThrow('model not loaded');
+    await expect(failure).rejects.toMatchObject({ status: 500 });
   });
 
   it('rejects an empty completion', async () => {
