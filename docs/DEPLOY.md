@@ -51,23 +51,37 @@ vercel --prod # promote to the production URL
 
 ---
 
-## Cloudflare Pages
+## Cloudflare Pages (alternative)
 
-No config file is required, but two committed files help:
-`.node-version` (pins Node 22) and `public/_headers` (long-cache for the WASM
-and hashed assets; Cloudflare copies it from the export root).
+Not used today — Vercel is the chosen host — but the same static export works:
 
 1. Cloudflare dashboard → **Workers & Pages** → **Create** → **Pages** →
    **Connect to Git** → pick `ngoldbla/braincells`.
-2. Build settings:
-   - **Framework preset:** None
-   - **Build command:** `pnpm build`
-   - **Build output directory:** `out`
-3. **Save and Deploy.** You get `https://<project>.pages.dev`.
+2. Build settings: **Framework preset** None, **Build command** `pnpm build`,
+   **Build output directory** `out`. Node comes from `.node-version`.
+3. **Save and Deploy** → `https://<project>.pages.dev`.
 
-(If a build ever picks the wrong package manager, set an env var
-`NPM_FLAGS=--version` is *not* needed — the committed `pnpm-lock.yaml` is enough
-for autodetection. Node version comes from `.node-version`.)
+If you want long-cache headers for the WASM/hashed assets on Cloudflare, set
+them in the dashboard (Rules → Headers) rather than committing a `_headers`
+file — a committed `_headers` would also get bundled into the desktop app's
+`out/` (harmless, but pointless cruft in the installer).
+
+---
+
+## This does not touch the desktop (Electron) build
+
+The web deploy and the desktop installers share only the `out/` static export;
+the hosting configs stay out of the packaged app:
+
+- **`electron-builder.yml`** bundles only `electron/**` + `package.json` into
+  the app, and ships `out/` via `extraResources`. `vercel.json` and
+  `.node-version` are at the repo root and are **never** packaged.
+- **`.github/workflows/release.yml`** (the desktop installer pipeline) hardcodes
+  `node-version: 22` in `setup-node` and does not read `.node-version`, so that
+  file cannot shift the release Node version. It happens to match anyway.
+- Nothing here changes `pnpm build`, `electron/`, entitlements, signing, or the
+  MAS/TestFlight path. Adding a Vercel deployment and cutting a desktop release
+  are fully independent.
 
 ---
 
