@@ -66,6 +66,75 @@ export function buildSinglePrompt(
 }
 
 /**
+ * Cap on how many already-generated values ride along in a list-mode prompt.
+ * Bounds prompt growth on long columns; the most recent values matter most.
+ */
+export const MAX_USED_VALUES = 200;
+
+function usedSection(used: string[]): string[] {
+  if (!used.length) return [];
+  return [
+    '',
+    '# Already used — do not repeat any of these',
+    JSON.stringify(used.slice(-MAX_USED_VALUES).map(truncateCell)),
+  ];
+}
+
+/**
+ * User message for a list-mode batch (template references no columns): the
+ * task is "produce N distinct values", not "transform each row" — asking the
+ * per-row question N times just yields the same full list in every cell.
+ */
+export function buildListBatchPrompt(
+  template: string,
+  count: number,
+  used: string[] = [],
+): string {
+  return [
+    `Generate exactly ${count} distinct values satisfying the instruction below —`,
+    'one value per array element. Each element is ONE short answer: no numbering,',
+    'no duplicates, no explanations.',
+    `Reply with a JSON array of exactly ${count} strings. Output raw JSON only:`,
+    'no explanations, no code fences.',
+    '',
+    '# Instruction',
+    template,
+    ...usedSection(used),
+  ].join('\n');
+}
+
+/** User message for a single list-mode value: demands ONE answer, never a list. */
+export function buildListSinglePrompt(template: string, used: string[] = []): string {
+  const parts = [
+    template,
+    '',
+    'Answer with exactly ONE value: a single short answer, not a list —',
+    'no numbering, no explanation, output only the value.',
+  ];
+  if (used.length) {
+    parts.push(
+      'Do not repeat any of these already-used values:',
+      JSON.stringify(used.slice(-MAX_USED_VALUES).map(truncateCell)),
+    );
+  }
+  return parts.join('\n');
+}
+
+/**
+ * Salvage one value from a list-mode single response: a weak model may
+ * return an enumerated list anyway — take the first entry, stripped of
+ * list markers and wrapping quotes.
+ */
+export function extractListValue(text: string): string {
+  const line = text
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l !== '');
+  if (!line) return '';
+  return line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').replace(/^"(.*)"$/, '$1');
+}
+
+/**
  * Render the user message for an N-row batch: the instruction template once,
  * plus each row's referenced values as JSON, and the required output shape.
  */

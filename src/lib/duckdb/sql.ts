@@ -60,6 +60,14 @@ export function pendingWhere(column: string, opts: PendingFilter): string {
   return clauses.length ? `WHERE ${clauses.join(' AND ')}` : 'WHERE true';
 }
 
+/**
+ * True when every column still carries its factory name for its position
+ * (A, B, C, ...) — one signal that a sheet is untouched.
+ */
+export function allDefaultColumnNames(names: string[]): boolean {
+  return names.length > 0 && names.every((name, i) => name === defaultColumnName(i));
+}
+
 /** Excel-style default column names: A, B, ..., Z, AA, AB, ... */
 export function defaultColumnName(index: number): string {
   let n = index;

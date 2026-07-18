@@ -692,9 +692,11 @@ try {
   fail('mid-run cell painting', e.message);
 }
 
-// 12c. Phone-width viewport: a new AI column is appended at the far right,
-// past the screen edge — the grid must scroll it into view, or the run
-// finishes invisibly ("20 cells generated" over an unchanged A/B/C grid).
+// 12c. Phone-width viewport, blank-sheet flow from the bug report: the first
+// AI column on a factory-fresh sheet reuses the empty column A (renamed) so
+// the output lands on screen; a second AI column is appended past the screen
+// edge and the grid must scroll it into view, or the run finishes invisibly
+// ("20 cells generated" over an unchanged grid).
 try {
   const phone = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -704,13 +706,13 @@ try {
   const p = await phone.newPage();
   await p.addInitScript(() => {
     globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+    let n = 0;
     globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
       onProgress('preparing on-device model — 100%');
-      return { complete: async () => 'Springfield' };
+      return { complete: async () => `City ${++n}` };
     };
   });
-  // Fresh context, fresh OPFS: a blank sheet (columns A/B/C, 20 rows), the
-  // user flow from the bug report.
+  // Fresh context, fresh OPFS: a blank sheet (columns A/B/C, 20 rows).
   await p.goto(`${BASE}/`, { waitUntil: 'networkidle' });
   await p.waitForSelector('text=No sheets yet', { timeout: 60000 });
   await p.click('button:has-text("New blank sheet")');
@@ -728,11 +730,32 @@ try {
   // The submit button can sit below the fold on a phone viewport; click via
   // the DOM to sidestep Playwright's viewport actionability check.
   await p.$eval('button.btn-primary', (el) => el.click());
-  await p.waitForSelector('text=20 cells generated', { timeout: 60000 });
+  await p.waitForSelector('text=AI column "Cities": 20 cells generated', {
+    timeout: 60000,
+  });
   await p.waitForTimeout(500);
 
-  // Column A starts at 32px and Cities is the 4th 160px column (ends at
-  // 672px) — visible on a 390px screen only if the grid scrolled right.
+  // The pristine sheet's empty column A was renamed, not supplemented: the
+  // dialog's column list must read Cities, B, C — no fourth column.
+  await p.click('button:has-text("AI column")');
+  await p.waitForSelector('text=Available: Cities, B, C', { timeout: 10000 });
+  ok('first AI column on a blank sheet reuses the empty first column');
+
+  // A second AI column really is appended: Cities2 becomes the 4th 160px
+  // column behind the 32px row marker (ends at 672px) — visible on a 390px
+  // screen only if the grid scrolled right.
+  await p.fill('input[placeholder="sentiment"]', 'Cities2');
+  await p.fill('textarea', 'Name one large world city.');
+  await p.selectOption(
+    'select[aria-label="Model"]',
+    'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
+  );
+  await p.$eval('button.btn-primary', (el) => el.click());
+  await p.waitForSelector('text=AI column "Cities2": 20 cells generated', {
+    timeout: 60000,
+  });
+  await p.waitForTimeout(500);
+
   const scrollLeft = await p.evaluate(
     () => document.querySelector('.dvn-scroller')?.scrollLeft ?? 0,
   );

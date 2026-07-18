@@ -13,6 +13,7 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 import type { Table } from 'apache-arrow';
 import {
+  allDefaultColumnNames,
   defaultColumnName,
   ident,
   lit,
@@ -784,6 +785,25 @@ export async function getPendingRows(
 }
 
 /**
+ * Distinct non-empty values already present in a column, used to seed the
+ * "do not repeat" list for list-mode generation across runs.
+ */
+export async function getDistinctColumnValues(
+  sheetId: string,
+  column: string,
+  limit: number,
+): Promise<string[]> {
+  const { conn } = await getState();
+  const table = await conn.query(
+    `SELECT DISTINCT CAST(${ident(column)} AS VARCHAR) AS v
+     FROM ${ident(sheetTable(sheetId))}
+     WHERE ${ident(column)} IS NOT NULL AND CAST(${ident(column)} AS VARCHAR) <> ''
+     LIMIT ${Math.max(1, Math.floor(limit))}`,
+  );
+  return tableToRows(table).rows.map((r) => String(r[0]));
+}
+
+/**
  * Fetch specific rows by their stable row keys, in the given order. Used to
  * load validated cells as few-shot examples.
  */
@@ -952,6 +972,32 @@ export async function addColumn(sheetId: string, name?: string): Promise<string>
   });
   await afterWrite(state);
   return columnName;
+}
+
+/**
+ * The first column's name iff the sheet is factory-fresh — every column
+ * still named A, B, C..., none configured as an AI column, and every cell
+ * empty. A new AI column on such a sheet repurposes this column instead of
+ * appending a fourth one to an otherwise blank grid.
+ */
+export async function reusableBlankColumn(sheetId: string): Promise<string | null> {
+  const columns = await getColumns(sheetId);
+  const first = columns[0];
+  if (!first || !allDefaultColumnNames(columns.map((c) => c.name))) return null;
+  const meta = await getColumnMeta(sheetId);
+  if (meta.some((m) => m.kind === 'ai')) return null;
+  const { conn } = await getState();
+  const counts = columns
+    .map(
+      (c) =>
+        `count(*) FILTER (WHERE ${ident(c.name)} IS NOT NULL
+           AND CAST(${ident(c.name)} AS VARCHAR) <> '')`,
+    )
+    .join(' + ');
+  const filled = Number(
+    await scalar(conn, `SELECT ${counts} FROM ${ident(sheetTable(sheetId))}`),
+  );
+  return filled === 0 ? first.name : null;
 }
 
 export async function renameColumn(

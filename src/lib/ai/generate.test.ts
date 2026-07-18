@@ -8,6 +8,7 @@ vi.mock('../duckdb/engine', () => {
   return {
     getValidatedRowIds: vi.fn(async () => validatedIds),
     getRowsByIds: vi.fn(async () => ({ rowIds: [], rows: [] })),
+    getDistinctColumnValues: vi.fn(async () => existingValues),
     countPendingRows: vi.fn(
       async (_sheetId: string, _column: string, opts: { requireInputIn?: string[] }) =>
         pendingRowIds(opts.requireInputIn).length,
@@ -46,6 +47,8 @@ let cells: (string | null)[] = [];
 let validatedIds: number[] = [];
 /** Referenced input columns, keyed by name. */
 let inputs: Record<string, (string | null)[]> = {};
+/** Distinct values already in the target column (seeds list-mode exclusion). */
+let existingValues: string[] = [];
 
 /** Mirrors pendingWhere: empty target cell, and (when refs are required) at
  * least one referenced input non-empty. */
@@ -90,6 +93,7 @@ beforeEach(() => {
   cells = [null, null, null];
   validatedIds = [];
   inputs = {};
+  existingValues = [];
 });
 
 afterEach(() => {
@@ -133,9 +137,119 @@ describe('generateColumn', () => {
 
   it('still fills every row when the template references no columns', async () => {
     inputs = { A: [null, null, null] }; // inputs exist but the template ignores them
-    const result = await generateColumn(options({ template: 'Invent a color name' }));
+    const colors = ['red', 'green', 'blue'];
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'Invent a color name',
+        provider: provider(async () => colors[calls++] ?? 'extra'),
+      }),
+    );
     expect(result.generated).toBe(3);
     expect(result.notes).toEqual([]);
+    expect(cells).toEqual(colors);
+  });
+
+  it('asks for N distinct values in one batch for a template with no refs', async () => {
+    const prompts: string[] = [];
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 10,
+        provider: provider(async (req) => {
+          prompts.push(req.prompt);
+          return JSON.stringify(['Labrador', 'Pug', 'Corgi']);
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(cells).toEqual(['Labrador', 'Pug', 'Corgi']);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('exactly 3 distinct values');
+    expect(prompts[0]).not.toContain('# Rows');
+  });
+
+  it('excludes earlier batches from later list-mode prompts', async () => {
+    const prompts: string[] = [];
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 2,
+        provider: provider(async (req) => {
+          prompts.push(req.prompt);
+          calls++;
+          // The 3rd row rides alone, so it goes through the single-value path.
+          return calls === 1 ? '["Labrador","Pug"]' : 'Corgi';
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(cells).toEqual(['Labrador', 'Pug', 'Corgi']);
+    expect(prompts[0]).not.toContain('Labrador');
+    expect(prompts[1]).toContain('"Labrador"');
+    expect(prompts[1]).toContain('"Pug"');
+  });
+
+  it('keeps list-mode fallback prompts distinct after a batch parse failure', async () => {
+    const prompts: string[] = [];
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 3,
+        provider: provider(async (req) => {
+          prompts.push(req.prompt);
+          calls++;
+          if (calls === 1) return 'sorry, not JSON';
+          return ['Beagle', 'Boxer', 'Akita'][calls - 2] ?? 'extra';
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(cells).toEqual(['Beagle', 'Boxer', 'Akita']);
+    // Fallback singles demand one value and carry the values written so far.
+    expect(prompts[1]).toContain('exactly ONE value');
+    expect(prompts[2]).toContain('"Beagle"');
+    expect(prompts[3]).toContain('"Boxer"');
+  });
+
+  it('seeds the list-mode exclusion set from values already in the column', async () => {
+    existingValues = ['Labrador'];
+    const prompts: string[] = [];
+    await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 10,
+        provider: provider(async (req) => {
+          prompts.push(req.prompt);
+          return '["Pug","Corgi","Akita"]';
+        }),
+      }),
+    );
+    expect(prompts[0]).toContain('Already used');
+    expect(prompts[0]).toContain('"Labrador"');
+  });
+
+  it('notes duplicate list-mode values instead of blanking them', async () => {
+    const result = await generateColumn(
+      options({ template: 'names of dog breeds' }), // provider always says 'value'
+    );
+    expect(result.generated).toBe(3);
+    expect(cells).toEqual(['value', 'value', 'value']);
+    expect(result.notes.join(' ')).toContain('2 duplicate values');
+  });
+
+  it('strips enumeration from a list-mode single response', async () => {
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 1,
+        provider: provider(async () => '1. Labrador\n2. Poodle\n3. Pug'),
+      }),
+    );
+    expect(result.generated).toBe(3);
+    expect(cells[0]).toBe('Labrador');
   });
 
   it('never regenerates validated cells', async () => {
