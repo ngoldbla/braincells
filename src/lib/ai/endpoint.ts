@@ -1,0 +1,116 @@
+/**
+ * Local OpenAI-compatible servers (llama.cpp's llama-server, LM Studio,
+ * Ollama): free inference on models the browser runtime can't execute —
+ * notably the 1-bit/ternary Bonsai family (https://github.com/PrismML-Eng/
+ * Bonsai-demo), whose GGUF builds fit a 27B model into laptop memory but
+ * only run through llama.cpp, not WebGPU.
+ *
+ * The dialog probes the server's /models endpoint; whatever the server has
+ * loaded shows up as selectable models. Ids are namespaced `endpoint/<id>`
+ * so they share the column-config model field with OpenRouter and local ids.
+ */
+
+export const ENDPOINT_MODEL_PREFIX = 'endpoint/';
+
+/** Where llama-server listens by default. */
+export const DEFAULT_ENDPOINT_URL = 'http://localhost:8080/v1';
+
+const ENDPOINT_URL_KEY = 'braincells.ai.endpointUrl';
+
+/** The command that serves the recommended Bonsai model, shown as a hint.
+ * The :Q1_0 tag selects the 1-bit quant, which stock llama.cpp supports
+ * (the ternary Q2_0 g128 files need PrismML's fork); without a tag,
+ * llama.cpp falls back to the repo's full-precision F16 — a far larger
+ * download. */
+export const ENDPOINT_HINT_COMMAND = 'llama-server -hf prism-ml/Bonsai-4B-gguf:Q1_0';
+
+export function isEndpointModel(model: string): boolean {
+  return model.startsWith(ENDPOINT_MODEL_PREFIX);
+}
+
+/** Strip the endpoint/ namespace for display and for the server request. */
+export function endpointModelId(model: string): string {
+  return isEndpointModel(model) ? model.slice(ENDPOINT_MODEL_PREFIX.length) : model;
+}
+
+export function getEndpointUrl(): string {
+  try {
+    return localStorage.getItem(ENDPOINT_URL_KEY) || DEFAULT_ENDPOINT_URL;
+  } catch {
+    return DEFAULT_ENDPOINT_URL;
+  }
+}
+
+export function setEndpointUrl(url: string): void {
+  try {
+    const trimmed = url.trim().replace(/\/+$/, '');
+    if (trimmed === '' || trimmed === DEFAULT_ENDPOINT_URL) {
+      localStorage.removeItem(ENDPOINT_URL_KEY);
+    } else {
+      localStorage.setItem(ENDPOINT_URL_KEY, trimmed);
+    }
+  } catch {}
+}
+
+/**
+ * Ask the server what it has loaded. A quick timeout keeps the dialog
+ * snappy when no server is running (the common case).
+ */
+export async function listEndpointModels(
+  baseUrl: string = getEndpointUrl(),
+  fetchFn: typeof fetch = fetch,
+): Promise<string[]> {
+  const res = await fetchFn(`${baseUrl}/models`, {
+    signal:
+      typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(2_000) : undefined,
+  });
+  if (!res.ok) throw new Error(`Local server answered ${res.status}`);
+  const body = (await res.json()) as { data?: { id?: unknown }[] };
+  return (body.data ?? [])
+    .map((m) => (typeof m.id === 'string' ? m.id : ''))
+    .filter((id) => id !== '');
+}
+
+export interface EndpointCompletionRequest {
+  system: string;
+  prompt: string;
+  maxTokens?: number;
+  signal?: AbortSignal;
+}
+
+/** One chat completion against the local server. */
+export async function completeViaEndpoint(
+  model: string,
+  req: EndpointCompletionRequest,
+  baseUrl: string = getEndpointUrl(),
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  const res = await fetchFn(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: req.signal,
+    body: JSON.stringify({
+      model: endpointModelId(model),
+      messages: [
+        { role: 'system', content: req.system },
+        { role: 'user', content: req.prompt },
+      ],
+      temperature: 0,
+      ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(
+      `Local server request failed (${res.status})${detail ? `: ${detail.slice(0, 200)}` : ''}`,
+    );
+  }
+  const body = (await res.json()) as {
+    choices?: { message?: { content?: unknown } }[];
+  };
+  const text = body.choices?.[0]?.message?.content;
+  if (typeof text !== 'string' || text === '') {
+    throw new Error('Local server returned no text');
+  }
+  return text;
+}

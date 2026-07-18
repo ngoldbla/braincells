@@ -28,8 +28,8 @@ export interface LocalModelInfo {
  */
 export const LOCAL_MODELS: LocalModelInfo[] = [
   {
-    id: 'local/Llama-3.2-1B-Instruct-q4f16_1-MLC',
-    name: 'Llama 3.2 1B — on this device (~0.9 GB download)',
+    id: 'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
+    name: 'Qwen 2.5 0.5B — on this device (~0.5 GB download)',
   },
   {
     id: 'local/Qwen2.5-1.5B-Instruct-q4f16_1-MLC',

@@ -3,6 +3,14 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getBudget, remaining } from '@/lib/ai/budget';
+import {
+  ENDPOINT_HINT_COMMAND,
+  ENDPOINT_MODEL_PREFIX,
+  endpointModelId,
+  getEndpointUrl,
+  isEndpointModel,
+  listEndpointModels,
+} from '@/lib/ai/endpoint';
 import { isLocalModel, LOCAL_MODELS, localModelsAvailable } from '@/lib/ai/local';
 import { extractRefs } from '@/lib/ai/template';
 import type { ColumnInfo } from '@/lib/duckdb/types';
@@ -55,6 +63,45 @@ export function AIColumnDialog({
   const [overwrite, setOverwrite] = useState(false);
   const [models, setModels] = useState<OpenRouterModel[] | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
+  /** Models a local OpenAI-compatible server (llama.cpp — e.g. Bonsai) has
+   * loaded; null while probing or when no server answered. */
+  const [endpointModels, setEndpointModels] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    let stale = false;
+    listEndpointModels()
+      .then((ids) => {
+        if (stale || ids.length === 0) return;
+        setEndpointModels(ids);
+        // Restore a remembered endpoint model once we know the server has it.
+        setModel((current) => {
+          let last: string | null = null;
+          try {
+            last = localStorage.getItem(LAST_MODEL_KEY);
+          } catch {}
+          if (
+            (!current || current === last) &&
+            last &&
+            isEndpointModel(last) &&
+            ids.includes(endpointModelId(last))
+          ) {
+            return last;
+          }
+          if (current) return current;
+          // No key, no WebGPU: the server is the only provider — select it.
+          if (!hasKey && !canUseLocal && ids[0]) {
+            return `${ENDPOINT_MODEL_PREFIX}${ids[0]}`;
+          }
+          return current;
+        });
+      })
+      .catch(() => {
+        // No local server running — the common case, not an error.
+      });
+    return () => {
+      stale = true;
+    };
+  }, [hasKey, canUseLocal]);
 
   useEffect(() => {
     const rememberLast = (): string | null => {
@@ -113,16 +160,18 @@ export function AIColumnDialog({
     };
   }, [hasKey, canUseLocal, paidEligible]);
 
-  // Small on-device models handle the JSON batch format poorly and have no
-  // request cap to stretch; default them to single-row requests.
+  // Small on-device/local-server models handle the JSON batch format poorly
+  // and have no request cap to stretch; default them to single-row requests.
   const localSelected = isLocalModel(model);
-  const prevLocalRef = useRef(localSelected);
+  const endpointSelected = isEndpointModel(model);
+  const unmeteredSelected = localSelected || endpointSelected;
+  const prevUnmeteredRef = useRef(unmeteredSelected);
   useEffect(() => {
-    if (prevLocalRef.current !== localSelected) {
-      prevLocalRef.current = localSelected;
-      setBatchSize(localSelected ? 1 : 10);
+    if (prevUnmeteredRef.current !== unmeteredSelected) {
+      prevUnmeteredRef.current = unmeteredSelected;
+      setBatchSize(unmeteredSelected ? 1 : 10);
     }
-  }, [localSelected]);
+  }, [unmeteredSelected]);
 
   const budget = getBudget();
   const freeModels = useMemo(() => (models ?? []).filter(isFreeModel), [models]);
@@ -136,14 +185,14 @@ export function AIColumnDialog({
   const unknownRefs = refs.filter((r) => !knownColumns.has(r));
   const nameTaken = !existing && knownColumns.has(name.trim()) && name.trim() !== '';
   const canSubmit =
-    (hasKey || localSelected) &&
+    (hasKey || unmeteredSelected) &&
     name.trim() !== '' &&
     !nameTaken &&
     template.trim() !== '' &&
     model !== '' &&
     unknownRefs.length === 0;
 
-  if (!hasKey && !canUseLocal) {
+  if (!hasKey && !canUseLocal && !endpointModels?.length) {
     return (
       <Modal title="AI column" onClose={onCancel}>
         <p className="mt-2 text-sm text-body">
@@ -156,6 +205,11 @@ export function AIColumnDialog({
             Connect OpenRouter on the home page
           </Link>{' '}
           <span className="text-muted">— one click, no account with us.</span>
+        </p>
+        <p className="mt-3 text-sm text-muted">
+          Or serve a model from this machine with a local llama.cpp server — e.g.{' '}
+          <code className="text-ink">{ENDPOINT_HINT_COMMAND}</code> — and reopen this
+          dialog.
         </p>
         <div className="mt-4 flex justify-end">
           <button type="button" className="btn-secondary" onClick={onCancel}>
@@ -253,6 +307,15 @@ export function AIColumnDialog({
                 ))}
               </optgroup>
             )}
+            {(endpointModels?.length ?? 0) > 0 && (
+              <optgroup label="Local server — llama.cpp / Bonsai, no key">
+                {endpointModels?.map((id) => (
+                  <option key={id} value={`${ENDPOINT_MODEL_PREFIX}${id}`}>
+                    {id} — local server
+                  </option>
+                ))}
+              </optgroup>
+            )}
             {freeModels.length > 0 && (
               <optgroup label="OpenRouter (free tier)">
                 {freeModels.map((m) => (
@@ -290,6 +353,13 @@ export function AIColumnDialog({
               for the cloud free tier.
             </span>
           )}
+          {!endpointModels && (
+            <span className="mt-1 block text-sm text-muted">
+              Bigger free models (1-bit Bonsai, up to 27B): start a local server with{' '}
+              <code className="text-ink">{ENDPOINT_HINT_COMMAND}</code> and reopen this
+              dialog.
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-4">
@@ -324,6 +394,11 @@ export function AIColumnDialog({
           <p className="text-sm text-muted">
             Runs entirely on this device over WebGPU. The first use downloads the model
             once and caches it in the browser; nothing is sent anywhere.
+          </p>
+        ) : endpointSelected ? (
+          <p className="text-sm text-muted">
+            Runs on your local inference server at {getEndpointUrl()} — free and
+            unmetered; nothing leaves your machine.
           </p>
         ) : selectedIsPaid ? (
           <p className="text-sm text-muted">

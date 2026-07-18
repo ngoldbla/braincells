@@ -5,6 +5,7 @@
  * via WebLLM — no key, no requests, no budget.
  */
 import { runCompletion } from '../openrouter/client';
+import { completeViaEndpoint, isEndpointModel } from './endpoint';
 import { completeLocally, isLocalModel, prepareLocalEngine } from './local';
 
 export interface CompletionRequest {
@@ -17,8 +18,9 @@ export interface CompletionRequest {
 }
 
 export interface CompletionProvider {
-  /** 'openrouter' requests are throttled and budget-metered; 'local' are not. */
-  kind: 'openrouter' | 'local';
+  /** 'openrouter' requests are throttled and budget-metered; 'local'
+   * (in-browser WebGPU) and 'endpoint' (local llama.cpp server) are not. */
+  kind: 'openrouter' | 'local' | 'endpoint';
   /** One-time setup (e.g. the model weight download), reporting progress. */
   prepare(onProgress: (activity: string) => void): Promise<void>;
   complete(req: CompletionRequest): Promise<string>;
@@ -31,6 +33,13 @@ export function createProvider(model: string, apiKey: string | null): Completion
       kind: 'local',
       prepare: (onProgress) => prepareLocalEngine(model, onProgress),
       complete: (req) => completeLocally(model, req),
+    };
+  }
+  if (isEndpointModel(model)) {
+    return {
+      kind: 'endpoint',
+      prepare: async () => {},
+      complete: (req) => completeViaEndpoint(model, req),
     };
   }
   if (!apiKey) throw new Error('Connect OpenRouter before generating.');

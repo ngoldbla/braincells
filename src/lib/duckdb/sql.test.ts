@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { defaultColumnName, ident, lit, newSheetId, ROW_KEY, sheetTable } from './sql';
+import {
+  defaultColumnName,
+  ident,
+  lit,
+  newSheetId,
+  pendingWhere,
+  ROW_KEY,
+  sheetTable,
+} from './sql';
 
 describe('ident', () => {
   it('quotes identifiers', () => {
@@ -35,6 +43,40 @@ describe('defaultColumnName', () => {
     expect(defaultColumnName(27)).toBe('AB');
     expect(defaultColumnName(701)).toBe('ZZ');
     expect(defaultColumnName(702)).toBe('AAA');
+  });
+});
+
+describe('pendingWhere', () => {
+  it('selects empty target cells by default', () => {
+    expect(pendingWhere('out', { overwrite: false, excludeRowIds: [] })).toBe(
+      `WHERE ("out" IS NULL OR CAST("out" AS VARCHAR) = '')`,
+    );
+  });
+  it('selects every row when overwriting with nothing excluded', () => {
+    expect(pendingWhere('out', { overwrite: true, excludeRowIds: [] })).toBe(
+      'WHERE true',
+    );
+  });
+  it('excludes validated rows by row key', () => {
+    expect(pendingWhere('out', { overwrite: true, excludeRowIds: [1, 3] })).toBe(
+      `WHERE "${ROW_KEY}" NOT IN (1, 3)`,
+    );
+  });
+  it('requires at least one referenced input to be non-empty', () => {
+    expect(
+      pendingWhere('out', {
+        overwrite: true,
+        excludeRowIds: [],
+        requireInputIn: ['A', 'B'],
+      }),
+    ).toBe(
+      `WHERE (("A" IS NOT NULL AND CAST("A" AS VARCHAR) <> '') OR ("B" IS NOT NULL AND CAST("B" AS VARCHAR) <> ''))`,
+    );
+  });
+  it('ignores an empty requireInputIn (templates without references)', () => {
+    expect(
+      pendingWhere('out', { overwrite: true, excludeRowIds: [], requireInputIn: [] }),
+    ).toBe('WHERE true');
   });
 });
 

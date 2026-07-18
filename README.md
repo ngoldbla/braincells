@@ -31,10 +31,19 @@ every PR:
   own the next time you open the sheet — no button to press.
 - **On-device models (zero-key)**: on a WebGPU-capable browser, the model
   picker also offers models that run entirely on your machine via
-  [WebLLM](https://github.com/mlc-ai/web-llm) — Llama 3.2 1B, Qwen 2.5 1.5B,
+  [WebLLM](https://github.com/mlc-ai/web-llm) — Qwen 2.5 0.5B, Qwen 2.5 1.5B,
   SmolLM2 1.7B — with no OpenRouter account, no request budget, and no sheet
-  data leaving the device. The weights download once (0.9–1.8 GB, from
+  data leaving the device. The weights download once (0.5–1.8 GB, from
   Hugging Face's CDN) and are cached by the browser.
+- **Local server models (zero-key)**: run an OpenAI-compatible server on
+  your machine — llama.cpp's `llama-server`, LM Studio, or Ollama — and the
+  model picker detects it at `http://localhost:8080/v1` and lists whatever
+  it has loaded. This unlocks models the browser runtime can't execute,
+  like the 1-bit/ternary [Bonsai](https://github.com/PrismML-Eng/Bonsai-demo)
+  family (`llama-server -hf prism-ml/Bonsai-4B-gguf:Q1_0`), which fits
+  27B-class models into laptop memory. Free, unmetered, fully local.
+  (The 1-bit `Q1_0` quants run on stock llama.cpp; the ternary `Q2_0`
+  g128 files need [PrismML's fork](https://github.com/PrismML-Eng/Bonsai-demo).)
 - **Validate to teach**: right-click a generated cell to mark it as correct
   (or just fix it by hand — an edit in an AI column counts as validation).
   Validated cells are tinted green, are never regenerated, and ride along as
@@ -190,6 +199,8 @@ Browser (all state lives here)
 │   scheduling against the free tier's rate limits
 ├── WebLLM over WebGPU (src/lib/ai/local.ts) — zero-key on-device
 │   models, weights cached by the browser after one download
+├── Local OpenAI-compatible server (src/lib/ai/endpoint.ts) — llama.cpp
+│   / LM Studio / Ollama at localhost:8080, e.g. 1-bit Bonsai GGUFs
 ├── localStorage — OpenRouter key, connection state, daily budget
 └── direct HTTPS to openrouter.ai — OAuth PKCE + completions,
     :free models only (no proxy in between)

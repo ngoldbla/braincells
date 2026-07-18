@@ -12,7 +12,16 @@
  */
 import * as duckdb from '@duckdb/duckdb-wasm';
 import type { Table } from 'apache-arrow';
-import { defaultColumnName, ident, lit, newSheetId, ROW_KEY, sheetTable } from './sql';
+import {
+  defaultColumnName,
+  ident,
+  lit,
+  newSheetId,
+  type PendingFilter,
+  pendingWhere,
+  ROW_KEY,
+  sheetTable,
+} from './sql';
 import type {
   CellValue,
   ColumnInfo,
@@ -728,7 +737,7 @@ export async function getRows(
 export async function countPendingRows(
   sheetId: string,
   column: string,
-  opts: { overwrite: boolean; excludeRowIds: number[] },
+  opts: PendingFilter,
 ): Promise<number> {
   const { conn } = await getState();
   return Number(
@@ -749,9 +758,7 @@ export async function getPendingRows(
   sheetId: string,
   column: string,
   refColumns: string[],
-  opts: {
-    overwrite: boolean;
-    excludeRowIds: number[];
+  opts: PendingFilter & {
     afterRowKey: number | null;
     limit: number;
   },
@@ -774,22 +781,6 @@ export async function getPendingRows(
     rowIds: rows.map((r) => Number(r[0])),
     rows: rows.map((r) => r.slice(1)),
   };
-}
-
-function pendingWhere(
-  column: string,
-  opts: { overwrite: boolean; excludeRowIds: number[] },
-): string {
-  const clauses: string[] = [];
-  if (!opts.overwrite) {
-    // CAST covers non-VARCHAR columns, where a bare `= ''` comparison errors.
-    clauses.push(`(${ident(column)} IS NULL OR CAST(${ident(column)} AS VARCHAR) = '')`);
-  }
-  if (opts.excludeRowIds.length) {
-    const ids = opts.excludeRowIds.map((id) => Math.floor(id)).join(', ');
-    clauses.push(`${ident(ROW_KEY)} NOT IN (${ids})`);
-  }
-  return clauses.length ? `WHERE ${clauses.join(' AND ')}` : 'WHERE true';
 }
 
 /**
