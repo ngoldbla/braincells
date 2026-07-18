@@ -4,8 +4,8 @@
  * the free tier's daily request budget; `local/` models run fully on-device
  * via WebLLM — no key, no requests, no budget.
  */
-import { runCompletion } from '../openrouter/client';
-import { completeViaEndpoint, isEndpointModel } from './endpoint';
+import { OpenRouterRequestError, runCompletion } from '../openrouter/client';
+import { completeViaEndpoint, EndpointRequestError, isEndpointModel } from './endpoint';
 import { completeLocally, isLocalModel, prepareLocalEngine } from './local';
 
 export interface CompletionRequest {
@@ -13,6 +13,13 @@ export interface CompletionRequest {
   prompt: string;
   /** Response token cap; scaled up for batched requests. */
   maxTokens?: number;
+  /**
+   * JSON schema the response must satisfy. Providers with constrained
+   * decoding (WebLLM/XGrammar, llama.cpp grammars, OpenRouter structured
+   * outputs) enforce it at generation time; servers that reject the request
+   * are retried once without it and remembered as schema-less.
+   */
+  responseSchema?: Record<string, unknown>;
   /** Cancels the in-flight request (user Stop or per-request timeout). */
   signal?: AbortSignal;
 }
@@ -36,22 +43,69 @@ export function createProvider(model: string, apiKey: string | null): Completion
     };
   }
   if (isEndpointModel(model)) {
+    // Older llama.cpp builds predate response_format json_schema; remember a
+    // rejection so every later request isn't doubled by the retry.
+    let schemaRejected = false;
     return {
       kind: 'endpoint',
       prepare: async () => {},
-      complete: (req) => completeViaEndpoint(model, req),
+      complete: async (req) => {
+        const responseSchema = schemaRejected ? undefined : req.responseSchema;
+        try {
+          return await completeViaEndpoint(model, { ...req, responseSchema });
+        } catch (err) {
+          if (
+            responseSchema &&
+            err instanceof EndpointRequestError &&
+            err.status >= 400 &&
+            err.status < 500
+          ) {
+            const text = await completeViaEndpoint(model, {
+              ...req,
+              responseSchema: undefined,
+            });
+            schemaRejected = true;
+            return text;
+          }
+          throw err;
+        }
+      },
     };
   }
   if (!apiKey) throw new Error('Connect OpenRouter before generating.');
+  // Not every OpenRouter model supports structured outputs; a 400 with a
+  // schema attached means "not this model" — retry bare, then stop sending
+  // schemas so the fallback doesn't double every request against the budget.
+  let schemaRejected = false;
   return {
     kind: 'openrouter',
     prepare: async () => {},
-    complete: (req) =>
-      runCompletion(apiKey, model, {
-        system: req.system,
-        prompt: req.prompt,
-        maxTokens: req.maxTokens,
-        signal: req.signal,
-      }),
+    complete: async (req) => {
+      const responseSchema = schemaRejected ? undefined : req.responseSchema;
+      const run = (schema: Record<string, unknown> | undefined) =>
+        runCompletion(apiKey, model, {
+          system: req.system,
+          prompt: req.prompt,
+          maxTokens: req.maxTokens,
+          responseSchema: schema,
+          signal: req.signal,
+        });
+      try {
+        return await run(responseSchema);
+      } catch (err) {
+        // Only a 400 signals a schema rejection: 404 (provider allow-list)
+        // and 429 (rate limit) must keep their typed fast-fail/backoff paths.
+        if (
+          responseSchema &&
+          err instanceof OpenRouterRequestError &&
+          err.status === 400
+        ) {
+          const text = await run(undefined);
+          schemaRejected = true;
+          return text;
+        }
+        throw err;
+      }
+    },
   };
 }

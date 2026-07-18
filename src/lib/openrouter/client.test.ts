@@ -6,6 +6,7 @@ import {
   listModels,
   modelPriceLabel,
   OpenRouterProviderError,
+  runCompletion,
   runTestCompletion,
   runTestCompletionOnFreeModels,
 } from './client';
@@ -34,6 +35,27 @@ function ok(model: string): Response {
     { status: 200 },
   );
 }
+
+describe('runCompletion', () => {
+  it('sends a json_schema response_format only when a schema is given', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => ok('x/y:free'));
+    const schema = { type: 'object' };
+    await runCompletion(
+      'key',
+      'x/y:free',
+      { prompt: 'p', responseSchema: schema },
+      fetchMock,
+    );
+    await runCompletion('key', 'x/y:free', { prompt: 'p' }, fetchMock);
+    const withSchema = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(withSchema.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: { name: 'cells', strict: true, schema },
+    });
+    const without = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(without.response_format).toBeUndefined();
+  });
+});
 
 describe('isFreeModel', () => {
   it('accepts :free variants only', () => {

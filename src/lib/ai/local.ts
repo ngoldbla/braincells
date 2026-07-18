@@ -44,6 +44,8 @@ export const LOCAL_MODELS: LocalModelInfo[] = [
 export interface LocalCompletionRequest {
   system: string;
   prompt: string;
+  /** JSON schema enforced at decode time via WebLLM's XGrammar backend. */
+  responseSchema?: Record<string, unknown>;
 }
 
 export interface LocalEngine {
@@ -87,13 +89,21 @@ async function webllmEngine(
     },
   });
   return {
-    complete: async ({ system, prompt }) => {
+    complete: async ({ system, prompt, responseSchema }) => {
       const res = await engine.chat.completions.create({
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: prompt },
         ],
         temperature: 0,
+        ...(responseSchema
+          ? {
+              response_format: {
+                type: 'json_object' as const,
+                schema: JSON.stringify(responseSchema),
+              },
+            }
+          : {}),
       });
       const text = res.choices[0]?.message?.content;
       if (typeof text !== 'string' || text === '') {

@@ -61,6 +61,23 @@ describe('engine factory override', () => {
     expect(created).toBe(1);
   });
 
+  it('hands the response schema through to the engine', async () => {
+    const seen: (Record<string, unknown> | undefined)[] = [];
+    globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async () => ({
+      complete: async ({ responseSchema }) => {
+        seen.push(responseSchema);
+        return 'x';
+      },
+    });
+    const schema = { type: 'object' };
+    await completeLocally('local/test-model-c', {
+      system: 's',
+      prompt: 'p',
+      responseSchema: schema,
+    });
+    expect(seen).toEqual([schema]);
+  });
+
   it('a failed boot is retried instead of cached', async () => {
     let attempts = 0;
     globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  batchValuesSchema,
   buildBatchPrompt,
   buildListBatchPrompt,
   buildListSinglePrompt,
@@ -7,6 +8,8 @@ import {
   extractListValue,
   MAX_USED_VALUES,
   parseBatchResponse,
+  parseListResponse,
+  SINGLE_VALUE_SCHEMA,
 } from './batch';
 
 describe('buildBatchPrompt', () => {
@@ -106,6 +109,39 @@ describe('buildListSinglePrompt', () => {
     expect(prompt).toContain('Do not repeat any of these already-used values:');
     expect(prompt).toContain('["Labrador"]');
   });
+
+  it('asks for the {"value": …} JSON shape', () => {
+    expect(buildListSinglePrompt('dog breeds')).toContain('{"value":');
+  });
+
+  it('calls out a rejected duplicate so a retry actually changes the prompt', () => {
+    const prompt = buildListSinglePrompt('dog breeds', ['Pug'], 'Pug');
+    expect(prompt).toContain('"Pug" was already used');
+    expect(prompt).toContain('DIFFERENT value');
+    expect(buildListSinglePrompt('dog breeds', ['Pug'])).not.toContain('DIFFERENT');
+  });
+});
+
+describe('batchValuesSchema / SINGLE_VALUE_SCHEMA', () => {
+  it('describes an object wrapping exactly N strings', () => {
+    expect(batchValuesSchema(3)).toEqual({
+      type: 'object',
+      properties: {
+        values: { type: 'array', items: { type: 'string' }, minItems: 3, maxItems: 3 },
+      },
+      required: ['values'],
+      additionalProperties: false,
+    });
+  });
+
+  it('describes an object wrapping one string value', () => {
+    expect(SINGLE_VALUE_SCHEMA).toEqual({
+      type: 'object',
+      properties: { value: { type: 'string' } },
+      required: ['value'],
+      additionalProperties: false,
+    });
+  });
 });
 
 describe('extractListValue', () => {
@@ -125,11 +161,98 @@ describe('extractListValue', () => {
   it('returns empty string for blank responses', () => {
     expect(extractListValue('   \n  ')).toBe('');
   });
+
+  it('never returns a leading count line (the "4"/"190" bug)', () => {
+    expect(extractListValue('4\nPug\nBeagle\nCorgi')).toBe('Pug');
+    expect(extractListValue('190\nTokyo\nParis')).toBe('Tokyo');
+  });
+
+  it('skips a header line ending with a colon', () => {
+    expect(extractListValue('Here are 10 dog breeds:\n1. Pug\n2. Beagle')).toBe('Pug');
+  });
+
+  it('keeps a lone numeric answer and all-numeric lists', () => {
+    expect(extractListValue('4')).toBe('4');
+    expect(extractListValue('1984\n1994\n2004')).toBe('1984');
+  });
+
+  it('unwraps the {"value": …} JSON shape', () => {
+    expect(extractListValue('{"value": "Pug"}')).toBe('Pug');
+  });
+
+  it('takes the first unused entry instead of a raw JSON dump', () => {
+    const used = new Set(['pug']);
+    expect(extractListValue('["Pug","Beagle"]', used)).toBe('Beagle');
+    expect(extractListValue('1. Pug\n2. Boxer', used)).toBe('Boxer');
+  });
+
+  it('returns empty when every entry is already used', () => {
+    expect(extractListValue('Pug', new Set(['pug']))).toBe('');
+  });
+});
+
+describe('parseListResponse', () => {
+  it('parses the {"values": …} wrapper and a bare array', () => {
+    expect(parseListResponse('{"values": ["a", "b"]}', 2)).toEqual(['a', 'b']);
+    expect(parseListResponse('["a", "b"]', 2)).toEqual(['a', 'b']);
+  });
+
+  it('tolerates code fences and prose around the array', () => {
+    const text = 'Sure:\n```json\n["Pug", "Beagle"]\n```';
+    expect(parseListResponse(text, 2)).toEqual(['Pug', 'Beagle']);
+  });
+
+  it('salvages an enumerated plain-text list', () => {
+    expect(parseListResponse('1. Pug\n2. Beagle\n3. Corgi', 3)).toEqual([
+      'Pug',
+      'Beagle',
+      'Corgi',
+    ]);
+  });
+
+  it('drops a leading count or header line', () => {
+    expect(parseListResponse('4\nPug\nBeagle', 4)).toEqual(['Pug', 'Beagle']);
+    expect(parseListResponse('Here are 2 cities:\nTokyo\nParis', 2)).toEqual([
+      'Tokyo',
+      'Paris',
+    ]);
+  });
+
+  it('keeps all-numeric lists intact', () => {
+    expect(parseListResponse('1984\n1994\n2004', 3)).toEqual(['1984', '1994', '2004']);
+  });
+
+  it('truncates to the requested count', () => {
+    expect(parseListResponse('["a","b","c","d"]', 2)).toEqual(['a', 'b']);
+  });
+
+  it('drops duplicates within the response and against the used set', () => {
+    expect(parseListResponse('["Pug","pug","Beagle"]', 3, new Set(['beagle']))).toEqual([
+      'Pug',
+    ]);
+  });
+
+  it('renders numeric JSON elements instead of dumping objects', () => {
+    expect(parseListResponse('[1984, "x", {"a":1}]', 3)).toEqual(['1984', 'x']);
+  });
+
+  it('treats a single prose line as a refusal when many values were asked for', () => {
+    expect(parseListResponse('sorry, not JSON', 3)).toEqual([]);
+    expect(parseListResponse('Labrador', 1)).toEqual(['Labrador']);
+  });
+
+  it('returns nothing for a blank response', () => {
+    expect(parseListResponse('  \n ', 3)).toEqual([]);
+  });
 });
 
 describe('parseBatchResponse', () => {
   it('parses a plain JSON array', () => {
     expect(parseBatchResponse('["x", "y"]', 2)).toEqual(['x', 'y']);
+  });
+
+  it('parses the {"values": …} wrapper the prompts now ask for', () => {
+    expect(parseBatchResponse('{"values": ["x", "y"]}', 2)).toEqual(['x', 'y']);
   });
 
   it('tolerates code fences and surrounding prose', () => {

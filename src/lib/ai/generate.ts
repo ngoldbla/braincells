@@ -22,6 +22,7 @@ import {
 } from '../duckdb/engine';
 import { OpenRouterProviderError, OpenRouterRequestError } from '../openrouter/client';
 import {
+  batchValuesSchema,
   buildBatchPrompt,
   buildListBatchPrompt,
   buildListSinglePrompt,
@@ -30,6 +31,8 @@ import {
   type FewShotExample,
   MAX_USED_VALUES,
   parseBatchResponse,
+  parseListResponse,
+  SINGLE_VALUE_SCHEMA,
   SYSTEM_PROMPT,
 } from './batch';
 import { getBudget, recordAttempt, remaining } from './budget';
@@ -44,6 +47,12 @@ const RETRY_BACKOFF_MS = [5_000, 15_000, 45_000];
 const MAX_CONSECUTIVE_FAILURES = 3;
 /** Validated cells included as few-shot examples per prompt (PRD R13). */
 const FEW_SHOT_LIMIT = 5;
+/** Extra attempts when a list-mode value duplicates an already-used one. */
+const LIST_DUP_RETRIES = 1;
+/** Consecutive rows with no fresh value before the run stops asking: the
+ * model has run out of distinct answers, and every further request would be
+ * wasted budget. */
+const LIST_EXHAUSTED_STREAK = 3;
 /** Cancel any single request that hasn't answered after this long. */
 const REQUEST_TIMEOUT_MS = 120_000;
 /**
@@ -178,6 +187,7 @@ async function requestWithBudget(
   maxTokens: number | undefined,
   state: { lastRequestAt: number },
   report: (activity: string) => void,
+  responseSchema?: Record<string, unknown>,
 ): Promise<string | null> {
   const metered = opts.provider.kind === 'openrouter';
   for (let attempt = 0; ; attempt++) {
@@ -195,6 +205,7 @@ async function requestWithBudget(
         system: SYSTEM_PROMPT,
         prompt,
         maxTokens,
+        responseSchema,
         signal: requestSignal(opts.signal),
       });
     } catch (err) {
@@ -238,7 +249,6 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   const listMode = refs.length === 0;
   const usedValues: string[] = [];
   const usedKeys = new Set<string>();
-  let duplicates = 0;
   const rememberUsed = (value: string): boolean => {
     const key = value.trim().toLowerCase();
     if (!key) return false;
@@ -276,6 +286,8 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   let emptyOutputs = 0;
   let promoted = false;
   let consecutiveFailures = 0;
+  let exhaustedStreak = 0;
+  let listExhausted = false;
   let cursor: number | null = null;
   const state = { lastRequestAt: 0 };
   const batchSize = Math.max(1, Math.floor(opts.batchSize));
@@ -303,11 +315,8 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
       value: texts[i]?.trim() || null,
     }));
     if (listMode) {
-      // Duplicates are noted, not blanked: prompt-side exclusion is the
-      // mechanism, and nulling them would strand cells forever with a model
-      // that repeats itself.
       for (const u of updates) {
-        if (u.value !== null && rememberUsed(u.value)) duplicates++;
+        if (u.value !== null) rememberUsed(u.value);
       }
     }
     const { promotedColumn } = await updateColumnCells(
@@ -321,9 +330,9 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   };
 
   const finish = (reason: StopReason): GenerateResult => {
-    if (duplicates > 0) {
+    if (listExhausted) {
       notes.push(
-        `${duplicates} duplicate value${duplicates === 1 ? '' : 's'} generated; rerun with overwrite (or a stronger model) for fully distinct results.`,
+        'The model stopped producing new distinct values; remaining rows were left blank. Rerun later or try a stronger model.',
       );
     }
     if (emptyOutputs > 0) {
@@ -332,6 +341,44 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
       );
     }
     return { reason, generated, notes, promoted };
+  };
+
+  /**
+   * One list-mode value the sheet doesn't have yet. A duplicate answer gets
+   * a bounded number of retries with an explicit "that one is used" nudge —
+   * at temperature 0 an unchanged prompt just reproduces the duplicate.
+   * Returns '' when the model can't produce a fresh value (the row stays
+   * blank), null when the run should stop.
+   */
+  const requestListValue = async (): Promise<string | null> => {
+    let rejected: string | undefined;
+    for (let attempt = 0; attempt <= LIST_DUP_RETRIES; attempt++) {
+      const text = await requestWithBudget(
+        opts,
+        buildListSinglePrompt(opts.template, usedValues, rejected),
+        undefined,
+        state,
+        report,
+        SINGLE_VALUE_SCHEMA,
+      );
+      if (text === null) return null;
+      const fresh = extractListValue(text, usedKeys);
+      if (fresh) return fresh;
+      const any = extractListValue(text);
+      if (!any) return ''; // empty response — nothing to retry against
+      rejected = any;
+    }
+    return '';
+  };
+
+  /** Track whether list-mode rows are still yielding fresh values. */
+  const recordListOutcome = (value: string) => {
+    if (value === '') {
+      exhaustedStreak++;
+      if (exhaustedStreak >= LIST_EXHAUSTED_STREAK) listExhausted = true;
+    } else {
+      exhaustedStreak = 0;
+    }
   };
 
   while (true) {
@@ -359,38 +406,76 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
     report(`generating rows ${processed + 1}–${processed + batch.length} of ${target}`);
 
     try {
-      if (batch.length === 1) {
+      if (batch.length === 1 && listMode) {
+        const row = batch[0];
+        if (!row) continue;
+        const value = await requestListValue();
+        if (value === null) break;
+        await writeResults(batch, [value]);
+        recordListOutcome(value);
+      } else if (batch.length === 1) {
         const row = batch[0];
         if (!row) continue;
         const text = await requestWithBudget(
           opts,
-          listMode
-            ? buildListSinglePrompt(opts.template, usedValues)
-            : buildSinglePrompt(opts.template, row.values, examples),
+          buildSinglePrompt(opts.template, row.values, examples),
           undefined,
           state,
           report,
         );
         if (text === null) break;
-        await writeResults(batch, [listMode ? extractListValue(text) : text]);
-      } else {
+        await writeResults(batch, [text]);
+      } else if (listMode) {
         const text = await requestWithBudget(
           opts,
-          listMode
-            ? buildListBatchPrompt(opts.template, batch.length, usedValues)
-            : buildBatchPrompt(
-                opts.template,
-                batch.map((r) => r.values),
-                examples,
-              ),
+          buildListBatchPrompt(opts.template, batch.length, usedValues),
           batchMaxTokens(batch.length),
           state,
           report,
+          batchValuesSchema(batch.length),
+        );
+        if (text === null) break;
+        // Whatever distinct values the response held fill the first rows;
+        // rows it couldn't cover are asked for one at a time.
+        const fresh = parseListResponse(text, batch.length, usedKeys);
+        if (fresh.length) {
+          exhaustedStreak = 0;
+          await writeResults(batch.slice(0, fresh.length), fresh);
+        } else {
+          notes.push(
+            `Batch of ${batch.length} fell back to single rows: the response held no usable values.`,
+          );
+        }
+        let stopRun = false;
+        for (const row of batch.slice(fresh.length)) {
+          if (listExhausted) break;
+          if (opts.shouldStop() || (metered && remaining(getBudget()) <= 0)) break;
+          const value = await requestListValue();
+          if (value === null) {
+            stopRun = true;
+            break;
+          }
+          await writeResults([row], [value]);
+          recordListOutcome(value);
+        }
+        if (stopRun) break;
+      } else {
+        const text = await requestWithBudget(
+          opts,
+          buildBatchPrompt(
+            opts.template,
+            batch.map((r) => r.values),
+            examples,
+          ),
+          batchMaxTokens(batch.length),
+          state,
+          report,
+          batchValuesSchema(batch.length),
         );
         if (text === null) break;
         try {
           const parsed = parseBatchResponse(text, batch.length);
-          await writeResults(batch, listMode ? parsed.map(extractListValue) : parsed);
+          await writeResults(batch, parsed);
         } catch (parseErr) {
           // The model couldn't hold the array format: retry this batch one
           // row at a time (costlier but always parseable).
@@ -401,20 +486,15 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
           );
           for (const row of batch) {
             if (opts.shouldStop() || (metered && remaining(getBudget()) <= 0)) break;
-            // In list mode the exclusion list grows between these requests
-            // (writeResults records each value), so the fallback never
-            // degenerates into N identical prompts.
             const single = await requestWithBudget(
               opts,
-              listMode
-                ? buildListSinglePrompt(opts.template, usedValues)
-                : buildSinglePrompt(opts.template, row.values, examples),
+              buildSinglePrompt(opts.template, row.values, examples),
               undefined,
               state,
               report,
             );
             if (single === null) break;
-            await writeResults([row], [listMode ? extractListValue(single) : single]);
+            await writeResults([row], [single]);
           }
         }
       }
@@ -440,6 +520,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
     }
     processed += batch.length;
     report('writing results');
+    if (listExhausted) break;
   }
 
   if (opts.shouldStop()) return finish('cancelled');

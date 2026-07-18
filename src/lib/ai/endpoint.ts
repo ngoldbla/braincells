@@ -75,7 +75,20 @@ export interface EndpointCompletionRequest {
   system: string;
   prompt: string;
   maxTokens?: number;
+  /** JSON schema for grammar-constrained decoding (llama.cpp json_schema). */
+  responseSchema?: Record<string, unknown>;
   signal?: AbortSignal;
+}
+
+/** HTTP failure from the local server, carrying the status so the provider
+ * can tell a schema rejection (4xx) from a server-side failure. */
+export class EndpointRequestError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'EndpointRequestError';
+    this.status = status;
+  }
 }
 
 /** One chat completion against the local server. */
@@ -97,11 +110,20 @@ export async function completeViaEndpoint(
       ],
       temperature: 0,
       ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
+      ...(req.responseSchema
+        ? {
+            response_format: {
+              type: 'json_schema',
+              json_schema: { name: 'cells', strict: true, schema: req.responseSchema },
+            },
+          }
+        : {}),
     }),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
-    throw new Error(
+    throw new EndpointRequestError(
+      res.status,
       `Local server request failed (${res.status})${detail ? `: ${detail.slice(0, 200)}` : ''}`,
     );
   }

@@ -81,6 +81,37 @@ function usedSection(used: string[]): string[] {
 }
 
 /**
+ * JSON schema for a batched response — {"values": [...count strings...]}.
+ * Providers with constrained decoding (WebLLM/XGrammar, llama.cpp grammars,
+ * OpenRouter structured outputs) enforce it; the prompt asks for the same
+ * shape so unconstrained models converge on it too. The object wrapper is
+ * required by OpenAI-style strict json_schema mode (no array roots).
+ */
+export function batchValuesSchema(count: number): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: {
+      values: {
+        type: 'array',
+        items: { type: 'string' },
+        minItems: count,
+        maxItems: count,
+      },
+    },
+    required: ['values'],
+    additionalProperties: false,
+  };
+}
+
+/** JSON schema for a single list-mode value — {"value": "..."}. */
+export const SINGLE_VALUE_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: { value: { type: 'string' } },
+  required: ['value'],
+  additionalProperties: false,
+};
+
+/**
  * User message for a list-mode batch (template references no columns): the
  * task is "produce N distinct values", not "transform each row" — asking the
  * per-row question N times just yields the same full list in every cell.
@@ -94,8 +125,8 @@ export function buildListBatchPrompt(
     `Generate exactly ${count} distinct values satisfying the instruction below —`,
     'one value per array element. Each element is ONE short answer: no numbering,',
     'no duplicates, no explanations.',
-    `Reply with a JSON array of exactly ${count} strings. Output raw JSON only:`,
-    'no explanations, no code fences.',
+    `Reply with JSON: {"values": [...]} holding exactly ${count} strings.`,
+    'Output raw JSON only: no explanations, no code fences.',
     '',
     '# Instruction',
     template,
@@ -104,12 +135,17 @@ export function buildListBatchPrompt(
 }
 
 /** User message for a single list-mode value: demands ONE answer, never a list. */
-export function buildListSinglePrompt(template: string, used: string[] = []): string {
+export function buildListSinglePrompt(
+  template: string,
+  used: string[] = [],
+  rejected?: string,
+): string {
   const parts = [
     template,
     '',
     'Answer with exactly ONE value: a single short answer, not a list —',
-    'no numbering, no explanation, output only the value.',
+    'no numbering, no explanation.',
+    'Reply with JSON: {"value": "<your answer>"} and nothing else.',
   ];
   if (used.length) {
     parts.push(
@@ -117,21 +153,128 @@ export function buildListSinglePrompt(template: string, used: string[] = []): st
       JSON.stringify(used.slice(-MAX_USED_VALUES).map(truncateCell)),
     );
   }
+  if (rejected !== undefined) {
+    parts.push(
+      `Your previous answer ${JSON.stringify(truncateCell(rejected))} was already used. Answer with a DIFFERENT value.`,
+    );
+  }
   return parts.join('\n');
+}
+
+const LIST_MARKER = /^\s*(?:[-*•]|\d+[.)])\s*/;
+
+/** Keep string elements; render numbers/booleans; drop anything else. */
+function coerceValues(items: unknown[]): string[] {
+  return items
+    .map((v) => {
+      if (typeof v === 'string') return v.trim();
+      if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+      return '';
+    })
+    .filter((v) => v !== '');
+}
+
+/** Values from a full-text JSON parse: {"values":[…]}, {"value":…}, or bare. */
+function jsonListValues(text: string): string[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.values)) parsed = obj.values;
+    else if ('value' in obj) parsed = [obj.value];
+    else return null;
+  }
+  if (Array.isArray(parsed)) return coerceValues(parsed);
+  if (typeof parsed === 'string' || typeof parsed === 'number') {
+    return coerceValues([parsed]);
+  }
+  return null;
+}
+
+/** Values from the outermost bracketed JSON array inside prose/fences. */
+function bracketSliceValues(text: string): string[] | null {
+  const start = text.indexOf('[');
+  const end = text.lastIndexOf(']');
+  if (start === -1 || end <= start) return null;
+  try {
+    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+    return Array.isArray(parsed) ? coerceValues(parsed) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Values from plain lines, stripped of list markers and wrapping quotes. */
+function lineValues(text: string, count: number): string[] {
+  const lines = text
+    .split('\n')
+    .map((l) =>
+      l
+        .trim()
+        .replace(LIST_MARKER, '')
+        .replace(/^"(.*)"$/, '$1')
+        .trim(),
+    )
+    .filter((l) => l !== '');
+  // One prose line answering a request for many values is a refusal, not a
+  // value — return nothing so the caller falls back to single-value requests.
+  if (count > 1 && lines.length < 2) return [];
+  if (lines.length >= 2) {
+    const [first, ...rest] = lines;
+    const isBareInt = (s: string) => /^\d+$/.test(s);
+    // A bare number or colon-terminated line ahead of real values is a
+    // count/header, not a value — unless the whole list is numeric (a
+    // legitimately numeric enumeration like years must survive intact).
+    if (
+      first !== undefined &&
+      (isBareInt(first) || first.endsWith(':')) &&
+      !(isBareInt(first) && rest.every(isBareInt))
+    ) {
+      return rest;
+    }
+  }
+  return lines;
+}
+
+/**
+ * Parse a list-mode response into up to `count` distinct values. Never
+ * throws: any response yields zero or more usable values. Tolerates the
+ * {"values": …} / {"value": …} JSON shapes, bare arrays, fenced arrays, and
+ * enumerated plain-text lists; drops a leading count/header line ("4",
+ * "Here are 190 cities:") so it is never written into a cell; and skips
+ * values already in `used` (keys are trim().toLowerCase()).
+ */
+export function parseListResponse(
+  text: string,
+  count: number,
+  used?: ReadonlySet<string>,
+): string[] {
+  const trimmed = text.trim();
+  const candidates =
+    jsonListValues(trimmed) ?? bracketSliceValues(trimmed) ?? lineValues(trimmed, count);
+  const seen = new Set<string>();
+  const values: string[] = [];
+  for (const candidate of candidates) {
+    if (values.length >= count) break;
+    const key = candidate.toLowerCase();
+    if (seen.has(key) || used?.has(key)) continue;
+    seen.add(key);
+    values.push(candidate);
+  }
+  return values;
 }
 
 /**
  * Salvage one value from a list-mode single response: a weak model may
- * return an enumerated list anyway — take the first entry, stripped of
- * list markers and wrapping quotes.
+ * return a header line, an enumerated list, or a JSON blob — take the first
+ * usable value that isn't already used, never a count or a raw JSON dump.
  */
-export function extractListValue(text: string): string {
-  const line = text
-    .split('\n')
-    .map((l) => l.trim())
-    .find((l) => l !== '');
-  if (!line) return '';
-  return line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').replace(/^"(.*)"$/, '$1');
+export function extractListValue(text: string, used?: ReadonlySet<string>): string {
+  return parseListResponse(text, 1, used)[0] ?? '';
 }
 
 /**
@@ -157,8 +300,9 @@ export function buildBatchPrompt(
     : [];
   return [
     `Apply the instruction below independently to each of the ${rows.length} rows.`,
-    `Reply with a JSON array of exactly ${rows.length} strings — element i is the`,
-    'output for row i. Output raw JSON only: no explanations, no code fences.',
+    `Reply with JSON: {"values": [...]} holding exactly ${rows.length} strings —`,
+    'element i is the output for row i. Output raw JSON only: no explanations,',
+    'no code fences.',
     '',
     '# Instruction (per row; {{name}} refers to that row\'s "name" value)',
     template,
