@@ -79,7 +79,7 @@ export function OpenRouterCard() {
           </p>
         </div>
         {key ? (
-          <span className="rounded-full bg-signature-mint px-4 py-1.5 text-sm font-medium text-signature-forest">
+          <span className="rounded-none bg-signature-mint px-4 py-1.5 text-sm font-medium text-signature-forest">
             Connected
           </span>
         ) : (

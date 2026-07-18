@@ -1,55 +1,63 @@
 @import "tailwindcss";
 
 /*
- * Airtable-flavored design tokens.
+ * Risograph-Spartan design tokens.
  *
- * The system is white canvas + near-black ink: the primary action color IS
- * ink (#181d26), never link blue. Brand voltage comes from full-bleed
- * "signature" surfaces (coral, forest, cream, dark navy) rather than
- * gradients or accent walls. Radius is hierarchical: 12px for primary CTAs
- * and signature cards, 10px for content cards, 6px for inputs and small
- * inline buttons.
+ * Warm paper canvas (#fbfaf7) + ink black, flat 0px geometry, thin hairlines,
+ * no shadows. A twist on Carbon's engineered restraint — but instead of one
+ * lonely accent, the fun comes from a spot-color family (cobalt, tangerine,
+ * magenta, lime, sunshine) used on links, focus/selection, full-bleed
+ * "signature" surfaces and semantic states — never as a second primary. One
+ * confident black CTA per view. Every corner is square: the radius scale
+ * resolves to 0 so `.btn-*` and `rounded-*` utilities stay flat.
  */
 @theme {
   /* Brand & ink */
-  --color-primary: #181d26;
-  --color-primary-active: #0d1218;
-  --color-ink: #181d26;
-  --color-body: #333840;
-  --color-muted: #41454d;
-  --color-border-strong: #9297a0;
-  --color-on-primary: #ffffff;
+  --color-primary: #1a1a1a;
+  --color-primary-active: #000000;
+  --color-ink: #1a1a1a;
+  --color-body: #33373d;
+  --color-muted: #5c5f66;
+  --color-border-strong: #a29b90;
+  --color-on-primary: #fbfaf7;
 
-  /* Surfaces */
-  --color-canvas: #ffffff;
-  --color-surface-soft: #f8fafc;
-  --color-surface-strong: #e0e2e6;
-  --color-surface-dark: #181d26;
-  --color-surface-dark-elevated: #1d1f25;
-  --color-hairline: #dddddd;
+  /* Surfaces — warm paper */
+  --color-canvas: #fbfaf7;
+  --color-surface-soft: #f4f1e9;
+  --color-surface-strong: #e7e3d9;
+  --color-surface-dark: #1a1a1a;
+  --color-surface-dark-elevated: #26251f;
+  --color-hairline: #e4e1d9;
 
   /* Signature card surfaces — full-bleed brand moments only */
-  --color-signature-coral: #aa2d00;
-  --color-signature-forest: #0a2e0e;
-  --color-signature-cream: #f5e9d4;
-  --color-signature-peach: #fcab79;
-  --color-signature-mint: #a8d8c4;
-  --color-signature-yellow: #f4d35e;
-  --color-signature-mustard: #d9a441;
+  --color-signature-coral: #c2410c;
+  --color-signature-forest: #14532d;
+  --color-signature-cream: #fbf0dc;
+  --color-signature-peach: #ffb088;
+  --color-signature-mint: #bfe8a0;
+  --color-signature-yellow: #ffc93c;
+  --color-signature-mustard: #e0a82e;
+
+  /* Bright spot accents — decorative fills / accents only, never a 2nd primary */
+  --color-accent-tangerine: #ff5c35;
+  --color-accent-cobalt: #2d5bff;
+  --color-accent-magenta: #e0218a;
+  --color-accent-lime: #7dd957;
+  --color-accent-sunshine: #ffc93c;
 
   /* Semantic */
-  --color-link: #1b61c9;
-  --color-link-active: #1a3866;
-  --color-info: #254fad;
-  --color-info-border: #458fff;
-  --color-success: #006400;
-  --color-success-border: #39bf45;
+  --color-link: #1e45d6;
+  --color-link-active: #14309e;
+  --color-info: #1e45d6;
+  --color-info-border: #2d5bff;
+  --color-success: #2f7a1e;
+  --color-success-border: #7dd957;
 
-  /* Hierarchical radius scale */
-  --radius-xs: 2px;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
+  /* Flat geometry: every corner square (names kept so utilities resolve to 0) */
+  --radius-xs: 0;
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
 
   --font-sans:
     var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen,
@@ -63,31 +71,44 @@
  */
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-primary: #e8eaf0;
+    --color-primary: #f4f1e9;
     --color-primary-active: #ffffff;
-    --color-ink: #e8eaf0;
-    --color-body: #c9cdd5;
-    --color-muted: #9aa0ab;
-    --color-border-strong: #6b7280;
-    --color-on-primary: #15171c;
+    --color-ink: #edeae1;
+    --color-body: #cbc7bc;
+    --color-muted: #9a968c;
+    --color-border-strong: #6e6a60;
+    --color-on-primary: #17150f;
 
-    --color-canvas: #15171c;
-    --color-surface-soft: #1b1e24;
-    --color-surface-strong: #2a2e36;
-    --color-surface-dark: #0d0f13;
-    --color-surface-dark-elevated: #14161b;
-    --color-hairline: #2e323a;
+    /* Warm dark paper */
+    --color-canvas: #17150f;
+    --color-surface-soft: #1f1d16;
+    --color-surface-strong: #2c2920;
+    --color-surface-dark: #0e0c08;
+    --color-surface-dark-elevated: #17150f;
+    --color-hairline: #33302a;
 
-    /* Signature surfaces stay warm but drop their luminance so ink-on-them
+    /* Signature surfaces stay warm but shift luminance so ink-on-them
        and them-as-text both keep contrast. */
-    --color-signature-coral: #e0603a;
-    --color-signature-forest: #9fd8b8;
-    --color-signature-cream: #332b1e;
-    --color-signature-mint: #1e3a2f;
+    --color-signature-coral: #ff7a4d;
+    --color-signature-forest: #86d9a0;
+    --color-signature-cream: #2c2820;
+    --color-signature-peach: #e0855c;
+    --color-signature-mint: #2e3a22;
+    --color-signature-mustard: #e8b84a;
 
-    --color-link: #7ab3ff;
-    --color-link-active: #a9ccff;
-    --color-info: #7ab3ff;
+    /* Bright spot accents, lifted for the dark canvas */
+    --color-accent-tangerine: #ff7a4d;
+    --color-accent-cobalt: #6e93ff;
+    --color-accent-magenta: #ff5bae;
+    --color-accent-lime: #a3e86b;
+    --color-accent-sunshine: #ffd75e;
+
+    --color-link: #6e93ff;
+    --color-link-active: #9db6ff;
+    --color-info: #6e93ff;
+    --color-info-border: #6e93ff;
+    --color-success: #7dd957;
+    --color-success-border: #a3e86b;
   }
 }
 
