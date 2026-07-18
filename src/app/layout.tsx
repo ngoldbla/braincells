@@ -52,7 +52,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* Native form controls and scrollbars follow the page's dark mode. */}
         <meta name="color-scheme" content="light dark" />
       </head>
-      <body className="min-h-screen antialiased">
+      <body className="min-h-dvh antialiased">
         {children}
         {/* Overlay editor mount point required by Glide Data Grid */}
         <div id="portal" className="fixed top-0 left-0 z-[9999]" />

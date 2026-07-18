@@ -250,8 +250,8 @@ function SheetView() {
   }
 
   return (
-    <div className="flex h-screen flex-col">
-      <header className="flex h-14 flex-wrap items-center gap-3 border-b border-hairline bg-canvas px-4">
+    <div className="flex h-dvh flex-col">
+      <header className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline bg-canvas px-4 py-2">
         <Link href="/" className="text-sm font-medium text-muted active:text-ink">
           ← Sheets
         </Link>
@@ -265,7 +265,7 @@ function SheetView() {
         <span className="text-sm font-medium tracking-[0.16px] text-muted">
           {formatCount(totalRows)} rows
         </span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <button
             className="btn-inline"
             disabled={busy !== null || aiJob !== null}
