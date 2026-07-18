@@ -583,7 +583,7 @@ try {
   await page.fill('textarea', 'Echo {{col_a}} locally.');
   await page.selectOption(
     'select[aria-label="Model"]',
-    'local/Llama-3.2-1B-Instruct-q4f16_1-MLC',
+    'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
   );
   // Local models default to single-row requests; use a batch to exercise
   // the batched prompt against the stubbed engine.

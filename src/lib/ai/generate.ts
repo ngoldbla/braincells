@@ -217,10 +217,30 @@ async function requestWithBudget(
 export async function generateColumn(opts: GenerateOptions): Promise<GenerateResult> {
   const validatedIds = await getValidatedRowIds(opts.sheetId, opts.column);
   const refs = extractRefs(opts.template).filter((r) => r !== opts.column);
-  const pendingFilter = { overwrite: opts.overwrite, excludeRowIds: validatedIds };
+  // Rows where every referenced input is blank are excluded up front: the
+  // model has nothing to answer from and would hallucinate a value.
+  const pendingFilter = {
+    overwrite: opts.overwrite,
+    excludeRowIds: validatedIds,
+    requireInputIn: refs,
+  };
   const target = await countPendingRows(opts.sheetId, opts.column, pendingFilter);
   const examples = await collectExamples(opts, validatedIds);
   const notes: string[] = [];
+  if (refs.length) {
+    const withBlankInputs =
+      (await countPendingRows(opts.sheetId, opts.column, {
+        ...pendingFilter,
+        requireInputIn: [],
+      })) - target;
+    if (withBlankInputs > 0) {
+      notes.push(
+        `${withBlankInputs} row${withBlankInputs === 1 ? '' : 's'} skipped — ${
+          refs.length === 1 ? `column ${refs[0]} is` : `the referenced columns are`
+        } empty there.`,
+      );
+    }
+  }
   let generated = 0;
   let processed = 0;
   let emptyOutputs = 0;

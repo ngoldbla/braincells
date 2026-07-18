@@ -31,9 +31,12 @@ const CSP = [
   "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "worker-src 'self' blob:",
+  // localhost/127.0.0.1: the optional local inference server (llama.cpp,
+  // LM Studio, Ollama) that serves models like Bonsai the browser can't run.
   "connect-src 'self' https://openrouter.ai https://extensions.duckdb.org" +
     ' https://huggingface.co https://*.huggingface.co https://*.hf.co' +
-    ' https://raw.githubusercontent.com',
+    ' https://raw.githubusercontent.com' +
+    ' http://localhost:* http://127.0.0.1:*',
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
   "object-src 'none'",

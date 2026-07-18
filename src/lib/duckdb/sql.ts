@@ -25,6 +25,41 @@ export function newSheetId(): string {
   return crypto.randomUUID().replaceAll('-', '');
 }
 
+/** Filter describing which rows a generation run still needs to fill. */
+export interface PendingFilter {
+  /** Include rows that already have a value (regenerate). */
+  overwrite: boolean;
+  /** Rows never touched (user-validated cells). */
+  excludeRowIds: number[];
+  /**
+   * When non-empty, a row is pending only if at least one of these columns
+   * has a non-empty value: a prompt whose every {{ref}} resolves to blank
+   * gives the model nothing to work from, so it hallucinates.
+   */
+  requireInputIn?: string[];
+}
+
+/** WHERE clause selecting the rows a generation run still needs to fill. */
+export function pendingWhere(column: string, opts: PendingFilter): string {
+  const clauses: string[] = [];
+  if (!opts.overwrite) {
+    // CAST covers non-VARCHAR columns, where a bare `= ''` comparison errors.
+    clauses.push(`(${ident(column)} IS NULL OR CAST(${ident(column)} AS VARCHAR) = '')`);
+  }
+  if (opts.excludeRowIds.length) {
+    const ids = opts.excludeRowIds.map((id) => Math.floor(id)).join(', ');
+    clauses.push(`${ident(ROW_KEY)} NOT IN (${ids})`);
+  }
+  const refs = opts.requireInputIn ?? [];
+  if (refs.length) {
+    const nonEmpty = refs.map(
+      (ref) => `(${ident(ref)} IS NOT NULL AND CAST(${ident(ref)} AS VARCHAR) <> '')`,
+    );
+    clauses.push(`(${nonEmpty.join(' OR ')})`);
+  }
+  return clauses.length ? `WHERE ${clauses.join(' AND ')}` : 'WHERE true';
+}
+
 /** Excel-style default column names: A, B, ..., Z, AA, AB, ... */
 export function defaultColumnName(index: number): string {
   let n = index;

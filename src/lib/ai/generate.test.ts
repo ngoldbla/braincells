@@ -8,23 +8,24 @@ vi.mock('../duckdb/engine', () => {
   return {
     getValidatedRowIds: vi.fn(async () => validatedIds),
     getRowsByIds: vi.fn(async () => ({ rowIds: [], rows: [] })),
-    countPendingRows: vi.fn(async () => cells.filter((c) => c === null).length),
+    countPendingRows: vi.fn(
+      async (_sheetId: string, _column: string, opts: { requireInputIn?: string[] }) =>
+        pendingRowIds(opts.requireInputIn).length,
+    ),
     getPendingRows: vi.fn(
       async (
         _sheetId: string,
         _column: string,
-        _refs: string[],
-        opts: { afterRowKey: number | null; limit: number },
+        refs: string[],
+        opts: { requireInputIn?: string[]; afterRowKey: number | null; limit: number },
       ) => {
-        const rowIds = cells
-          .map((value, rowId) => ({ value, rowId }))
-          .filter(
-            ({ value, rowId }) =>
-              value === null && (opts.afterRowKey === null || rowId > opts.afterRowKey),
-          )
-          .slice(0, opts.limit)
-          .map(({ rowId }) => rowId);
-        return { rowIds, rows: rowIds.map(() => []) };
+        const rowIds = pendingRowIds(opts.requireInputIn)
+          .filter((rowId) => opts.afterRowKey === null || rowId > opts.afterRowKey)
+          .slice(0, opts.limit);
+        return {
+          rowIds,
+          rows: rowIds.map((rowId) => refs.map((ref) => inputs[ref]?.[rowId] ?? null)),
+        };
       },
     ),
     updateColumnCells: vi.fn(
@@ -43,6 +44,26 @@ vi.mock('../duckdb/engine', () => {
 /** The mocked sheet: one target column, null = pending. */
 let cells: (string | null)[] = [];
 let validatedIds: number[] = [];
+/** Referenced input columns, keyed by name. */
+let inputs: Record<string, (string | null)[]> = {};
+
+/** Mirrors pendingWhere: empty target cell, and (when refs are required) at
+ * least one referenced input non-empty. */
+function pendingRowIds(requireInputIn: string[] | undefined): number[] {
+  const refs = requireInputIn ?? [];
+  return cells
+    .map((value, rowId) => ({ value, rowId }))
+    .filter(({ value }) => value === null)
+    .filter(
+      ({ rowId }) =>
+        !refs.length ||
+        refs.some((ref) => {
+          const v = inputs[ref]?.[rowId];
+          return v !== null && v !== undefined && v !== '';
+        }),
+    )
+    .map(({ rowId }) => rowId);
+}
 
 function provider(
   complete: (req: CompletionRequest) => Promise<string>,
@@ -68,6 +89,7 @@ function options(overrides: Partial<GenerateOptions>): GenerateOptions {
 beforeEach(() => {
   cells = [null, null, null];
   validatedIds = [];
+  inputs = {};
 });
 
 afterEach(() => {
@@ -88,6 +110,32 @@ describe('generateColumn', () => {
     expect(result.reason).toBe('complete');
     expect(result.generated).toBe(3);
     expect(cells).toEqual(['value', 'value', 'value']);
+  });
+
+  it('skips rows whose referenced inputs are all empty instead of hallucinating', async () => {
+    inputs = { A: ['France', '', null] };
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'Capital of {{A}}?',
+        provider: provider(async () => {
+          calls++;
+          return 'Paris';
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(result.generated).toBe(1);
+    expect(calls).toBe(1); // no requests for the two blank-input rows
+    expect(cells).toEqual(['Paris', null, null]);
+    expect(result.notes.join(' ')).toContain('2 rows skipped');
+  });
+
+  it('still fills every row when the template references no columns', async () => {
+    inputs = { A: [null, null, null] }; // inputs exist but the template ignores them
+    const result = await generateColumn(options({ template: 'Invent a color name' }));
+    expect(result.generated).toBe(3);
+    expect(result.notes).toEqual([]);
   });
 
   it('never regenerates validated cells', async () => {

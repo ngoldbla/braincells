@@ -7,6 +7,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { type AIColumnConfig, AIColumnDialog } from '@/components/AIColumnDialog';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
 import { getBudget, remaining } from '@/lib/ai/budget';
+import { isEndpointModel } from '@/lib/ai/endpoint';
 import { type GenerateProgress, generateColumn } from '@/lib/ai/generate';
 import { describeResult, jobStatusFor, resumeQueuedJobs } from '@/lib/ai/lifecycle';
 import { isLocalModel } from '@/lib/ai/local';
@@ -125,7 +126,7 @@ function SheetView() {
   ) => {
     if (!sheetId) return;
     const apiKey = getStoredKey();
-    if (!apiKey && !isLocalModel(config.model)) {
+    if (!apiKey && !isLocalModel(config.model) && !isEndpointModel(config.model)) {
       setBanner({ kind: 'error', text: 'Connect OpenRouter before generating.' });
       return;
     }
@@ -200,7 +201,9 @@ function SheetView() {
       getJobs,
       getColumnMeta,
       setJobStatus,
-      isLocalModel,
+      // Endpoint models are keyless and unmetered too — for resume policy
+      // they behave exactly like on-device models.
+      isLocalModel: (m) => isLocalModel(m) || isEndpointModel(m),
       hasKey: () => getStoredKey() !== null,
       budgetRemaining: () => remaining(getBudget()),
       shouldStop: () => aiStopRef.current, // the user stopped a resumed run
