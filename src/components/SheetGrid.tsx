@@ -110,6 +110,8 @@ export function SheetGrid({
   columns,
   columnMeta,
   totalRows,
+  dataVersion = 0,
+  revealColumn = null,
   onRenameColumn,
   onDropColumn,
   onConfigureAI,
@@ -120,6 +122,13 @@ export function SheetGrid({
   columns: ColumnInfo[];
   columnMeta: ColumnMeta[];
   totalRows: number;
+  /** Bump to signal that cell data changed outside the grid (e.g. an AI
+   * generation run wrote a batch) — visible pages are refetched. */
+  dataVersion?: number;
+  /** Scroll this column into view once (pass a fresh object per request).
+   * Set when a column is created or generation starts on one — on narrow
+   * screens a column appended at the far right is otherwise invisible. */
+  revealColumn?: { name: string } | null;
   onRenameColumn: (name: string) => void;
   onDropColumn: (name: string) => void;
   /** Open the AI column dialog for this column. */
@@ -133,6 +142,12 @@ export function SheetGrid({
   const containerRef = useRef<HTMLDivElement>(null);
   const pagesRef = useRef(new Map<number, RowPage>());
   const inFlightRef = useRef(new Set<number>());
+  /** Bumped on every cache reset; a fetch started under an older epoch is
+   * stale and must not land in the cache. */
+  const epochRef = useRef(0);
+  /** Last row range Glide reported visible, so a cache reset can refetch
+   * exactly what's on screen (not just page 0). */
+  const visibleRowsRef = useRef({ first: 0, last: 0 });
   const prefersDark = usePrefersDark();
   const [menu, setMenu] = useState<HeaderMenu | null>(null);
   const [cellMenu, setCellMenu] = useState<CellMenu | null>(null);
@@ -143,13 +158,18 @@ export function SheetGrid({
   // column name -> row ids the user marked as correct (validate-to-teach).
   const [validations, setValidations] = useState<Map<string, Set<number>>>(new Map());
 
-  // Reset the cache when the sheet or its schema changes; the prop change
-  // itself triggers a repaint.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: cache is keyed by these
+  // Scroll a just-created (or just-regenerating) column into view: appended
+  // columns land at the far right, which a phone-width viewport never shows.
+  // Each request is a fresh object; it's consumed once, as soon as the
+  // column exists in the schema, so later refreshes don't re-scroll.
+  const revealedRef = useRef<{ name: string } | null>(null);
   useEffect(() => {
-    pagesRef.current.clear();
-    inFlightRef.current.clear();
-  }, [sheetId, columns]);
+    if (!revealColumn || revealedRef.current === revealColumn) return;
+    const index = columns.findIndex((c) => c.name === revealColumn.name);
+    if (index === -1) return; // schema refresh hasn't landed yet; retry then
+    revealedRef.current = revealColumn;
+    gridRef.current?.scrollTo(index, 0, 'horizontal');
+  }, [revealColumn, columns]);
 
   // Widths: persisted values from _columns, overlaid with unsaved resizes.
   const [localWidths, setLocalWidths] = useState<Map<string, number>>(new Map());
@@ -218,6 +238,7 @@ export function SheetGrid({
     async (pageIndex: number) => {
       if (pagesRef.current.has(pageIndex) || inFlightRef.current.has(pageIndex)) return;
       inFlightRef.current.add(pageIndex);
+      const epoch = epochRef.current;
       try {
         const page = await getRows(
           sheetId,
@@ -225,6 +246,9 @@ export function SheetGrid({
           pageIndex * PAGE_SIZE,
           PAGE_SIZE,
         );
+        // The cache was reset while this fetch was in flight; the reset
+        // already refetched what's visible, so this result is stale.
+        if (epoch !== epochRef.current) return;
         pagesRef.current.set(pageIndex, page);
         if (pagesRef.current.size > MAX_CACHED_PAGES) {
           const oldest = pagesRef.current.keys().next().value;
@@ -245,12 +269,24 @@ export function SheetGrid({
     [sheetId, columnNames],
   );
 
+  // Reset the cache when the sheet or its schema changes, or when outside
+  // writes bump dataVersion (a generation run landing a batch), then refetch
+  // the pages that are actually on screen — each refetch repaints its cells,
+  // so results stream into the grid while a slow on-device run is going.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cache is keyed by these
   useEffect(() => {
-    loadPage(0);
-  }, [loadPage]);
+    epochRef.current++;
+    pagesRef.current.clear();
+    inFlightRef.current.clear();
+    const { first, last } = visibleRowsRef.current;
+    const firstPage = Math.max(0, Math.floor(first / PAGE_SIZE));
+    const lastPage = Math.floor(last / PAGE_SIZE);
+    for (let p = firstPage; p <= lastPage; p++) loadPage(p);
+  }, [sheetId, columns, dataVersion, loadPage]);
 
   const onVisibleRegionChanged = useCallback(
     (range: Rectangle) => {
+      visibleRowsRef.current = { first: range.y, last: range.y + range.height };
       const firstPage = Math.floor(range.y / PAGE_SIZE);
       const lastPage = Math.floor((range.y + range.height) / PAGE_SIZE);
       for (let p = Math.max(0, firstPage); p <= lastPage; p++) {

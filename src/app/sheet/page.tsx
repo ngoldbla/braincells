@@ -70,6 +70,13 @@ function SheetView() {
   const aiStopRef = useRef(false);
   const aiAbortRef = useRef<AbortController | null>(null);
   const autoResumedRef = useRef(false);
+  // Bumped whenever a generation run writes a batch, so the grid refetches
+  // and paints the new cells mid-run instead of only when the run ends.
+  const [dataVersion, setDataVersion] = useState(0);
+  const lastGeneratedRef = useRef(0);
+  // A column the grid should scroll into view — new columns are appended at
+  // the far right, off-screen on narrow viewports.
+  const [revealColumn, setRevealColumn] = useState<{ name: string } | null>(null);
 
   const refresh = useCallback(async () => {
     if (!sheetId) return;
@@ -132,6 +139,7 @@ function SheetView() {
     }
     setDialog(null);
     aiStopRef.current = false;
+    lastGeneratedRef.current = 0;
     const abort = new AbortController();
     aiAbortRef.current = abort;
     setAiJob({ column: config.column, progress: null });
@@ -150,6 +158,10 @@ function SheetView() {
         batchSize: config.batchSize,
       });
       await refresh();
+      // Show the user the cells this run is about to fill (a run started
+      // from the dialog is the user's focus; a background auto-resume must
+      // not steal the scroll position).
+      if (!resumed) setRevealColumn({ name: config.column });
       const result = await generateColumn({
         sheetId,
         column: config.column,
@@ -159,7 +171,14 @@ function SheetView() {
         overwrite: config.overwrite,
         shouldStop: () => aiStopRef.current,
         signal: abort.signal,
-        onProgress: (progress) => setAiJob({ column: config.column, progress }),
+        onProgress: (progress) => {
+          setAiJob({ column: config.column, progress });
+          // New cells just landed in DuckDB; repaint them.
+          if (progress.generated !== lastGeneratedRef.current) {
+            lastGeneratedRef.current = progress.generated;
+            setDataVersion((v) => v + 1);
+          }
+        },
       });
       await setJobStatus(sheetId, config.column, jobStatusFor(result.reason));
       setBanner({
@@ -283,7 +302,8 @@ function SheetView() {
             disabled={busy !== null}
             onClick={() =>
               run('add-column', async () => {
-                await addColumn(sheetId);
+                const name = await addColumn(sheetId);
+                setRevealColumn({ name });
               })
             }
           >
@@ -363,6 +383,8 @@ function SheetView() {
           columns={columns}
           columnMeta={columnMeta}
           totalRows={totalRows}
+          dataVersion={dataVersion}
+          revealColumn={revealColumn}
           onError={(text) => setBanner({ kind: 'error', text })}
           onNotice={(text) => setBanner({ kind: 'info', text })}
           onRenameColumn={(name) => setDialog({ kind: 'rename-column', name })}
