@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ImportDropzone } from '@/components/ImportDropzone';
+import { ImportDropzone, type ImportDropzoneHandle } from '@/components/ImportDropzone';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
 import { OpenRouterCard } from '@/components/OpenRouterCard';
 import { StorageMeter } from '@/components/StorageMeter';
@@ -37,6 +37,7 @@ export default function HomePage() {
     | null
   >(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
+  const dropzoneRef = useRef<ImportDropzoneHandle>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -106,102 +107,245 @@ export default function HomePage() {
       }
     });
 
+  const spines = [
+    'border-accent-cobalt',
+    'border-accent-tangerine',
+    'border-accent-lime',
+    'border-accent-magenta',
+    'border-accent-sunshine',
+  ];
+
   return (
     <>
+      {/* Ticker strip — the loudest first impression, ink on fixed sunshine */}
+      <div className="overflow-hidden border-b-2 border-ink bg-[#ffc93c] text-[#1a1a1a]">
+        <div className="marquee flex whitespace-nowrap py-2">
+          {[0, 1].map((dup) => (
+            <span
+              key={dup}
+              aria-hidden={dup === 1}
+              className="flex shrink-0 items-center text-[11px] font-medium uppercase tracking-[0.28em]"
+            >
+              {['a', 'b', 'c', 'd'].map((seg) => (
+                <span key={seg} className="flex items-center">
+                  <span className="px-6">Local-first</span>
+                  <span aria-hidden>◆</span>
+                  <span className="px-6">No accounts</span>
+                  <span aria-hidden>◆</span>
+                  <span className="px-6">No servers</span>
+                  <span aria-hidden>◆</span>
+                  <span className="px-6">Your data never leaves this browser</span>
+                  <span aria-hidden>◆</span>
+                </span>
+              ))}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {/* Masthead */}
       <nav className="border-b border-hairline bg-canvas">
-        <div className="mx-auto flex h-16 max-w-4xl items-center justify-between px-6">
-          <span className="text-base font-medium text-ink">Brain Cells</span>
-          <span className="text-sm text-muted">Free · Open source · Local-first</span>
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
+          <span className="text-lg font-medium tracking-[-0.01em] text-ink">
+            Brain Cells
+          </span>
+          <span className="hidden text-[11px] font-medium uppercase tracking-[0.22em] text-muted sm:block">
+            Free · Open source · Local-first
+          </span>
         </div>
       </nav>
 
-      <main className="mx-auto max-w-4xl px-6 pb-24">
-        <header className="py-24">
-          <h1 className="text-[40px] leading-[1.2] font-normal text-ink">
-            The free, local-first AI spreadsheet.
-          </h1>
-          <p className="mt-4 max-w-2xl text-xl leading-normal font-normal text-muted">
-            Your data lives in this browser — we never see it, so back it up.
-          </p>
-          <div className="mt-8">
-            <button
-              className="btn-primary"
-              disabled={busy !== null}
-              onClick={() =>
-                run('create', async () => {
-                  await createSheet('Untitled sheet');
-                })
-              }
-            >
-              New blank sheet
-            </button>
+      <main>
+        {/* Alerts */}
+        {(((mode === 'memory' || mode === 'locked') && sheets !== null) || error) && (
+          <div className="mx-auto max-w-6xl px-6 pt-6">
+            {mode === 'memory' && sheets !== null && (
+              <p
+                role="alert"
+                className="mb-3 border-l-4 border-signature-mustard bg-signature-cream p-4 text-sm text-ink"
+              >
+                This browser doesn't support persistent local storage (OPFS), so sheets
+                will not survive closing the tab. Use a recent Chrome, Edge, Firefox, or
+                Safari.
+              </p>
+            )}
+            {mode === 'locked' && sheets !== null && (
+              <p
+                role="alert"
+                className="mb-3 border-l-4 border-signature-mustard bg-signature-cream p-4 text-sm font-medium text-ink"
+              >
+                Brain Cells is already open in another tab, which owns this browser's
+                sheet storage. Anything you do in this tab will NOT be saved. Close the
+                other tab and reload this one to work here.
+              </p>
+            )}
+            {error && (
+              <p
+                role="alert"
+                className="mb-3 border-l-4 border-signature-coral bg-signature-cream p-4 text-sm font-medium text-signature-coral"
+              >
+                {error}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Hero poster */}
+        <header className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 px-6 py-20 md:grid-cols-[1.4fr_1fr] md:py-28">
+          <div>
+            <p className="text-[11px] font-medium uppercase tracking-[0.28em] text-muted">
+              <span className="mr-2 inline-block h-2 w-2 translate-y-px bg-accent-cobalt" />
+              Free &amp; open-source AI spreadsheet
+            </p>
+            <h1 className="mt-5 text-[clamp(44px,8vw,104px)] font-light leading-[0.98] tracking-[-0.02em] text-ink">
+              The spreadsheet
+              <br />
+              that{' '}
+              <span className="box-decoration-clone bg-[#ffc93c] px-3 text-[#1a1a1a]">
+                thinks.
+              </span>
+            </h1>
+            <p className="mt-7 max-w-xl text-lg leading-relaxed tracking-[0.16px] text-body">
+              Import a CSV, describe a new column in plain English, and free AI models
+              fill in every row — right here in your browser. No accounts, no uploads, no
+              server ever sees your data.
+            </p>
+            <div className="mt-9 flex flex-wrap items-center gap-3">
+              <button
+                className="btn-primary"
+                disabled={busy !== null}
+                onClick={() =>
+                  run('create', async () => {
+                    await createSheet('Untitled sheet');
+                  })
+                }
+              >
+                New blank sheet
+              </button>
+              <button
+                className="btn-secondary"
+                disabled={busy !== null}
+                onClick={() => dropzoneRef.current?.open()}
+              >
+                Import a file
+              </button>
+            </div>
+            <p className="mt-6 text-[11px] font-medium uppercase tracking-[0.2em] text-muted">
+              No sign-up · Works offline · Scales to 100k rows
+            </p>
+          </div>
+
+          {/* Decorative "cells" motif */}
+          <div aria-hidden className="hidden md:block">
+            <div className="grid grid-cols-4 border-t border-l border-ink">
+              {[
+                { id: 'a1', bg: 'bg-canvas', glyph: '✨' },
+                { id: 'b1', bg: 'bg-accent-cobalt' },
+                { id: 'c1', bg: 'bg-canvas' },
+                { id: 'd1', bg: 'bg-accent-tangerine' },
+                { id: 'a2', bg: 'bg-accent-lime' },
+                { id: 'b2', bg: 'bg-canvas' },
+                { id: 'c2', bg: 'bg-accent-magenta' },
+                { id: 'd2', bg: 'bg-canvas' },
+                { id: 'a3', bg: 'bg-canvas' },
+                { id: 'b3', bg: 'bg-accent-sunshine' },
+                { id: 'c3', bg: 'bg-canvas' },
+                { id: 'd3', bg: 'bg-canvas' },
+                { id: 'a4', bg: 'bg-accent-tangerine' },
+                { id: 'b4', bg: 'bg-canvas' },
+                { id: 'c4', bg: 'bg-accent-cobalt' },
+                { id: 'd4', bg: 'bg-canvas' },
+              ].map((cell) => (
+                <div
+                  key={cell.id}
+                  className={`flex aspect-square items-center justify-center border-r border-b border-ink text-lg ${cell.bg}`}
+                >
+                  {cell.glyph ?? ''}
+                </div>
+              ))}
+            </div>
           </div>
         </header>
 
-        {mode === 'memory' && sheets !== null && (
-          <p
-            role="alert"
-            className="mb-6 rounded-md bg-signature-cream p-4 text-sm text-ink"
-          >
-            This browser doesn't support persistent local storage (OPFS), so sheets will
-            not survive closing the tab. Use a recent Chrome, Edge, Firefox, or Safari.
-          </p>
-        )}
-
-        {mode === 'locked' && sheets !== null && (
-          <p
-            role="alert"
-            className="mb-6 rounded-md bg-signature-cream p-4 text-sm font-medium text-ink"
-          >
-            Brain Cells is already open in another tab, which owns this browser's sheet
-            storage. Anything you do in this tab will NOT be saved. Close the other tab
-            and reload this one to work here.
-          </p>
-        )}
-
-        {error && (
-          <p
-            role="alert"
-            className="mb-6 rounded-md bg-signature-cream p-4 text-sm font-medium text-signature-coral"
-          >
-            {error}
-          </p>
-        )}
-
-        <div className="space-y-12">
-          <ImportDropzone onFiles={handleImport} busy={busy === 'import'} />
-
-          <section className="rounded-lg border border-hairline bg-canvas">
-            <div className="border-b border-hairline px-6 py-4">
-              <h2 className="text-base font-medium text-ink">Your sheets</h2>
+        {/* Manifesto band — the maximalist color moment (fixed cobalt) */}
+        <section className="border-y-2 border-ink bg-[#2d5bff] text-[#fbfaf7]">
+          <div className="mx-auto max-w-6xl px-6 py-16">
+            <p className="text-[11px] font-medium uppercase tracking-[0.28em] text-[#fbfaf7]/70">
+              Why it's different
+            </p>
+            <div className="mt-8 grid grid-cols-1 gap-px overflow-hidden border border-[#fbfaf7]/25 bg-[#fbfaf7]/25 md:grid-cols-3">
+              {[
+                {
+                  h: 'Runs on your machine',
+                  p: 'DuckDB-WASM over OPFS keeps every sheet on-device — 100k rows, fully offline, nothing to upload.',
+                },
+                {
+                  h: 'AI columns in plain English',
+                  p: 'Describe a column, reference others as {{name}}, and batched, budget-aware jobs fill each row. Approve a cell to teach the model.',
+                },
+                {
+                  h: 'Free & open source',
+                  p: 'Apache-2.0. Use free OpenRouter models, or run fully on-device with WebLLM — zero keys, zero cost.',
+                },
+              ].map((col) => (
+                <div key={col.h} className="bg-[#2d5bff] p-6">
+                  <h3 className="text-xl font-normal tracking-[-0.01em]">{col.h}</h3>
+                  <p className="mt-2 text-sm leading-relaxed tracking-[0.16px] text-[#fbfaf7]/80">
+                    {col.p}
+                  </p>
+                </div>
+              ))}
             </div>
+          </div>
+        </section>
 
+        {/* Workspace / dashboard */}
+        <section className="mx-auto max-w-6xl px-6 py-20">
+          <div className="flex items-baseline justify-between gap-4">
+            <h2 className="text-[11px] font-medium uppercase tracking-[0.28em] text-muted">
+              Your sheets
+            </h2>
+            {sheets !== null && sheets.length > 0 && (
+              <span className="text-[11px] font-medium uppercase tracking-[0.2em] text-muted">
+                {formatCount(sheets.length)} {sheets.length === 1 ? 'sheet' : 'sheets'}
+              </span>
+            )}
+          </div>
+
+          <div className="mt-6 border-t border-ink">
             {sheets === null ? (
-              <p className="px-6 py-10 text-sm text-muted">Loading your sheets…</p>
+              <p className="py-10 text-sm text-muted">Loading your sheets…</p>
             ) : sheets.length === 0 ? (
-              <p className="px-6 py-10 text-sm text-muted">
-                No sheets yet. Import a file above or create a blank sheet.
+              <p className="border-b border-hairline py-10 text-sm text-muted">
+                No sheets yet. Import a file below, or create a blank sheet to start.
               </p>
             ) : (
-              <ul className="divide-y divide-hairline">
-                {sheets.map((sheet) => (
+              <ul>
+                {sheets.map((sheet, i) => (
                   <li
                     key={sheet.id}
-                    className="flex items-center justify-between gap-4 px-6 py-3"
+                    className={`flex items-center justify-between gap-4 border-b border-hairline border-l-4 py-4 pl-4 transition-colors hover:bg-surface-soft ${
+                      spines[i % spines.length]
+                    }`}
                   >
-                    <div className="min-w-0">
-                      <Link
-                        href={`/sheet/?id=${sheet.id}`}
-                        className="truncate text-sm font-medium text-link active:text-link-active"
-                      >
-                        {sheet.name}
-                      </Link>
-                      <p className="mt-0.5 text-sm font-medium tracking-[0.16px] text-muted">
-                        {formatCount(sheet.rowCount)} rows ·{' '}
-                        {formatBytes(sheet.sizeBytes)}
-                      </p>
+                    <div className="flex min-w-0 items-baseline gap-4">
+                      <span className="shrink-0 text-sm font-medium tabular-nums text-border-strong">
+                        {String(i + 1).padStart(2, '0')}
+                      </span>
+                      <div className="min-w-0">
+                        <Link
+                          href={`/sheet/?id=${sheet.id}`}
+                          className="block truncate text-xl font-normal tracking-[-0.01em] text-ink hover:text-link active:text-link-active"
+                        >
+                          {sheet.name}
+                        </Link>
+                        <p className="mt-0.5 text-sm tracking-[0.16px] text-muted">
+                          {formatCount(sheet.rowCount)} rows ·{' '}
+                          {formatBytes(sheet.sizeBytes)}
+                        </p>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 gap-2">
+                    <div className="flex shrink-0 gap-2 pr-1">
                       <button
                         className="btn-inline"
                         onClick={() =>
@@ -223,47 +367,76 @@ export default function HomePage() {
                 ))}
               </ul>
             )}
+          </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline px-6 py-4">
-              <StorageMeter refreshToken={refreshToken} />
-              <div className="flex gap-2">
-                <button
-                  className="btn-secondary"
-                  disabled={busy !== null}
-                  onClick={handleBackup}
-                >
-                  {busy?.startsWith('backup')
-                    ? `Preparing… ${busy.slice('backup'.length).trim()}`
-                    : 'Download backup'}
-                </button>
-                <button
-                  className="btn-secondary"
-                  disabled={busy !== null}
-                  onClick={() => restoreInputRef.current?.click()}
-                >
-                  {busy === 'restore' ? 'Restoring…' : 'Restore backup'}
-                </button>
-                <input
-                  ref={restoreInputRef}
-                  type="file"
-                  accept=".zip"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (file) handleRestore(file);
-                  }}
-                />
-              </div>
+          <div className="mt-8">
+            <ImportDropzone
+              ref={dropzoneRef}
+              onFiles={handleImport}
+              busy={busy === 'import'}
+            />
+          </div>
+
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-hairline pt-6">
+            <StorageMeter refreshToken={refreshToken} />
+            <div className="flex gap-2">
+              <button
+                className="btn-secondary"
+                disabled={busy !== null}
+                onClick={handleBackup}
+              >
+                {busy?.startsWith('backup')
+                  ? `Preparing… ${busy.slice('backup'.length).trim()}`
+                  : 'Download backup'}
+              </button>
+              <button
+                className="btn-secondary"
+                disabled={busy !== null}
+                onClick={() => restoreInputRef.current?.click()}
+              >
+                {busy === 'restore' ? 'Restoring…' : 'Restore backup'}
+              </button>
+              <input
+                ref={restoreInputRef}
+                type="file"
+                accept=".zip"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) handleRestore(file);
+                }}
+              />
             </div>
-          </section>
+          </div>
+        </section>
 
+        {/* OpenRouter band */}
+        <section className="mx-auto max-w-6xl px-6 pb-20">
           <OpenRouterCard />
-        </div>
+        </section>
 
-        <footer className="mt-24 border-t border-hairline pt-8 text-sm text-muted">
-          Open source (Apache-2.0), inspired by Hugging Face AI Sheets. No accounts, no
-          server storage — everything stays on your machine.
+        {/* Footer */}
+        <footer className="border-t-4 border-accent-cobalt bg-canvas">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-end justify-between gap-6 px-6 py-12">
+            <div>
+              <p className="text-lg font-medium tracking-[-0.01em] text-ink">
+                Brain Cells
+              </p>
+              <p className="mt-2 max-w-md text-sm leading-relaxed tracking-[0.16px] text-muted">
+                Open source (Apache-2.0), inspired by Hugging Face AI Sheets. No accounts,
+                no server storage — everything stays on your machine.
+              </p>
+            </div>
+            <a
+              href="https://github.com/ngoldbla/braincells"
+              target="_blank"
+              rel="noreferrer"
+              className="text-[11px] font-medium uppercase tracking-[0.2em] text-ink underline decoration-2 underline-offset-4 hover:text-link"
+            >
+              View source on GitHub
+            </a>
+          </div>
         </footer>
       </main>
 

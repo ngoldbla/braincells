@@ -118,6 +118,17 @@ body {
   font-family: var(--font-sans);
 }
 
+/* Ticker loop: two duplicated tracks, shift by exactly one track for seamless
+   wrap. Paired with the .marquee helper + reduced-motion guard below. */
+@keyframes marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
 /*
  * The app is entirely button/grid-driven, so keyboard users need a visible
  * focus indicator everywhere. :focus-visible keeps it off mouse clicks.
@@ -178,6 +189,17 @@ input:focus-visible,
   .btn-secondary:disabled {
     border-color: var(--color-hairline);
     color: var(--color-border-strong);
+  }
+
+  /* Editorial ticker: two duplicated tracks scroll left as one continuous
+     loop. Reduced-motion users get a static, non-scrolling strip. */
+  .marquee {
+    animation: marquee 32s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .marquee {
+      animation: none;
+    }
   }
 
   /* Small inline buttons share the input radius (6px), not the CTA radius. */
