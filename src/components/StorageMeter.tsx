@@ -27,7 +27,7 @@ export function StorageMeter({ refreshToken }: { refreshToken: number }) {
           {estimate.quotaBytes ? ` of ${formatBytes(estimate.quotaBytes)}` : ''}
         </span>
         {estimate.persisted === false && (
-          <span className="rounded-xs bg-signature-yellow px-1.5 py-0.5 text-xs font-medium text-[#181d26]">
+          <span className="rounded-xs bg-signature-yellow px-1.5 py-0.5 text-xs font-medium text-[#1a1a1a]">
             eviction possible
           </span>
         )}
@@ -41,9 +41,9 @@ export function StorageMeter({ refreshToken }: { refreshToken: number }) {
         </p>
       )}
       {pct !== null && (
-        <div className="mt-1.5 h-1.5 w-64 overflow-hidden rounded-full bg-surface-strong">
+        <div className="mt-1.5 h-1.5 w-64 overflow-hidden rounded-none bg-surface-strong">
           <div
-            className="h-full rounded-full bg-muted"
+            className="h-full rounded-none bg-muted"
             style={{ width: `${Math.max(1, pct)}%` }}
           />
         </div>

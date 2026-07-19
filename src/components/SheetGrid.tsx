@@ -39,57 +39,58 @@ interface CellMenu {
   bounds: Rectangle;
 }
 
-/** Cell tint for user-validated cells: the app's mint, at grid subtlety. */
+/** Cell tint for user-validated cells: the app's lime, at grid subtlety. */
 const VALIDATED_CELL_THEME = {
-  bgCell: '#eaf5f0',
-  bgCellMedium: '#dfefe7',
-  textDark: '#0a2e0e',
+  bgCell: '#edf7df',
+  bgCellMedium: '#e4f1d0',
+  textDark: '#2f5314',
 };
 
 const VALIDATED_CELL_THEME_DARK = {
-  bgCell: '#1e3a2f',
-  bgCellMedium: '#234436',
-  textDark: '#9fd8b8',
+  bgCell: '#26331a',
+  bgCellMedium: '#2e3d20',
+  textDark: '#a3e86b',
 };
 
 /**
- * Glide theme matched to the design tokens in globals.css: hairline grid
- * lines, ink headers at weight 500, and the info-border blue as the cell
- * focus ring (the system's focused-input outline color). The grid paints to
- * <canvas>, so it can't read the CSS variables — the dark variant mirrors
- * the dark-mode tokens by hand.
+ * Glide theme matched to the design tokens in globals.css: warm paper cells,
+ * hairline grid lines, ink headers at weight 500, and the cobalt info-border
+ * as the cell selection/focus ring (the system's focused-input outline
+ * color). The grid paints to <canvas>, so it can't read the CSS variables —
+ * the dark variant mirrors the dark-mode tokens by hand.
  */
 const GRID_THEME = {
-  accentColor: '#458fff',
+  accentColor: '#2d5bff',
   accentFg: '#ffffff',
-  accentLight: 'rgba(69, 143, 255, 0.12)',
-  textDark: '#333840',
-  textMedium: '#41454d',
-  textLight: '#9297a0',
-  textHeader: '#181d26',
-  bgCell: '#ffffff',
-  bgCellMedium: '#f8fafc',
-  bgHeader: '#f8fafc',
-  bgHeaderHasFocus: '#e0e2e6',
-  bgHeaderHovered: '#f8fafc',
-  borderColor: '#dddddd',
+  accentLight: 'rgba(45, 91, 255, 0.12)',
+  textDark: '#33373d',
+  textMedium: '#5c5f66',
+  textLight: '#a29b90',
+  textHeader: '#1a1a1a',
+  bgCell: '#fbfaf7',
+  bgCellMedium: '#f4f1e9',
+  bgHeader: '#f0ede4',
+  bgHeaderHasFocus: '#e7e3d9',
+  bgHeaderHovered: '#f4f1e9',
+  borderColor: '#e4e1d9',
   headerFontStyle: '500 13px',
   baseFontStyle: '13px',
 };
 
 const GRID_THEME_DARK = {
   ...GRID_THEME,
-  accentLight: 'rgba(69, 143, 255, 0.2)',
-  textDark: '#c9cdd5',
-  textMedium: '#9aa0ab',
-  textLight: '#6b7280',
-  textHeader: '#e8eaf0',
-  bgCell: '#15171c',
-  bgCellMedium: '#1b1e24',
-  bgHeader: '#1b1e24',
-  bgHeaderHasFocus: '#2a2e36',
-  bgHeaderHovered: '#1b1e24',
-  borderColor: '#2e323a',
+  accentColor: '#6e93ff',
+  accentLight: 'rgba(110, 147, 255, 0.22)',
+  textDark: '#cbc7bc',
+  textMedium: '#9a968c',
+  textLight: '#6e6a60',
+  textHeader: '#edeae1',
+  bgCell: '#17150f',
+  bgCellMedium: '#1f1d16',
+  bgHeader: '#1f1d16',
+  bgHeaderHasFocus: '#2c2920',
+  bgHeaderHovered: '#1f1d16',
+  borderColor: '#33302a',
 };
 
 /** Track prefers-color-scheme so the canvas theme follows the page theme. */

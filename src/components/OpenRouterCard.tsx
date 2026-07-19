@@ -66,25 +66,28 @@ export function OpenRouterCard() {
   // this surface stay white with ink text — the system never inverts to a
   // translucent on-dark style.
   return (
-    <section className="rounded-lg bg-surface-dark p-8 text-on-primary sm:p-12">
+    <section className="border-2 border-ink bg-surface-dark p-8 text-[#fbfaf7] sm:p-12">
       <div className="flex flex-wrap items-start justify-between gap-6">
         <div className="max-w-md">
-          <h2 className="text-2xl leading-[1.35] font-normal tracking-[0.12px]">
+          <p className="text-[11px] font-medium uppercase tracking-[0.28em] text-white/50">
+            Bring your own models
+          </p>
+          <h2 className="mt-3 text-3xl leading-[1.15] font-light tracking-[-0.01em]">
             OpenRouter
           </h2>
-          <p className="mt-2 text-sm text-white/70">
+          <p className="mt-3 text-sm leading-relaxed tracking-[0.16px] text-white/70">
             {key
               ? 'Connected. Your API key is stored only in this browser.'
               : 'Connect once to unlock free AI models. No account with us, no pasting keys.'}
           </p>
         </div>
         {key ? (
-          <span className="rounded-full bg-signature-mint px-4 py-1.5 text-sm font-medium text-signature-forest">
+          <span className="rounded-none bg-signature-mint px-4 py-1.5 text-sm font-medium text-signature-forest">
             Connected
           </span>
         ) : (
           <button
-            className="shrink-0 rounded-lg bg-canvas px-6 py-3 text-base font-medium text-ink active:bg-surface-strong"
+            className="shrink-0 bg-[#fbfaf7] px-6 py-3 text-base font-medium text-[#1a1a1a] hover:bg-white active:bg-[#e7e3d9]"
             onClick={() => startConnect()}
           >
             Connect OpenRouter
@@ -95,7 +98,7 @@ export function OpenRouterCard() {
       {key && (
         <div className="mt-8 flex flex-wrap items-center gap-3">
           <button
-            className="rounded-lg bg-canvas px-4 py-2 text-sm font-medium text-ink active:bg-surface-strong disabled:text-border-strong"
+            className="bg-[#fbfaf7] px-4 py-2 text-sm font-medium text-[#1a1a1a] hover:bg-white active:bg-[#e7e3d9] disabled:text-[#a29b90]"
             onClick={runTest}
             disabled={test.phase === 'running'}
           >
@@ -149,9 +152,9 @@ export function OpenRouterCard() {
                 value={manualKey}
                 onChange={(e) => setManualKey(e.target.value)}
                 placeholder="sk-or-v1-…"
-                className="w-72 rounded-sm border border-hairline bg-canvas px-4 py-2 text-sm text-ink focus:border-info-border focus:outline-none"
+                className="w-72 border border-transparent bg-[#fbfaf7] px-4 py-2 text-sm text-[#1a1a1a] placeholder:text-[#5c5f66] focus:border-[#2d5bff] focus:outline-none"
               />
-              <button className="rounded-lg bg-canvas px-4 py-2 text-sm font-medium text-ink active:bg-surface-strong">
+              <button className="bg-[#fbfaf7] px-4 py-2 text-sm font-medium text-[#1a1a1a] hover:bg-white active:bg-[#e7e3d9]">
                 Save
               </button>
             </form>
