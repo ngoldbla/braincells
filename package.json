@@ -20,6 +20,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "node e2e/verify.mjs",
+    "smoke:local": "node e2e/smoke-local.mjs",
     "electron:dev": "pnpm build && electron .",
     "electron:build": "pnpm build && electron-builder",
     "electron:build:mas": "pnpm build && electron-builder --mac mas",

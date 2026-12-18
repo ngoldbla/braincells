@@ -14,6 +14,7 @@ pnpm lint           # biome check . (pnpm lint:fix to auto-format)
 pnpm test           # vitest run (single file: pnpm vitest run src/lib/ai/batch.test.ts)
 pnpm build          # prebuild stages DuckDB; static export into out/
 pnpm e2e            # node e2e/verify.mjs — run pnpm build first; binds :4173
+pnpm smoke:local    # real WebLLM on-device smoke (WebGPU; not in CI; binds :4174)
 pnpm electron:dev   # build + open in Electron shell
 pnpm electron:build # native installers into release/ (unsigned)
 ```

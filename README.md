@@ -19,10 +19,11 @@ by, anything we operate, because there is nothing we operate.
 Everything below is covered by an end-to-end browser test suite that runs on
 every PR:
 
-- **AI columns**: add a column, describe it in natural language — reference
+- **AI columns**: add a column, describe it in natural language - reference
   other columns as `{{column}}` (e.g. *"Classify the sentiment of
-  {{comment}} as positive, negative, or mixed"*) — pick one of OpenRouter's
-  `:free` models, and generate. The scheduler is budget-aware for the free
+  {{comment}} as positive, negative, or mixed"*) - or start from a one-click
+  Classify / Summarize / Extract / Translate template, pick a model (OpenRouter
+  `:free` or on-device), and generate. The scheduler is budget-aware for the free
   tier: it packs multiple rows into each request, throttles under the
   requests-per-minute cap, backs off on 429s, shows how many of today's free
   requests remain, and stops cleanly when they run out. Results are written
@@ -173,6 +174,7 @@ pnpm lint       # Biome (format + lint); pnpm lint:fix to auto-fix
 pnpm typecheck  # tsc --noEmit
 pnpm build      # static export into out/
 pnpm e2e        # end-to-end browser checks (run pnpm build first)
+pnpm smoke:local # real WebLLM on-device smoke test (WebGPU, downloads model once)
 
 pnpm electron:dev    # build the static export and open it in the desktop shell
 pnpm electron:build  # produce native installers in release/ (unsigned)
@@ -188,7 +190,10 @@ auto-resume after an interrupted run, and the zero-key on-device path
 (through a stubbed WebLLM engine, injected via the
 `BRAINCELLS_LOCAL_ENGINE_FACTORY` global). After the first run (which caches
 the Parquet extension) it works fully offline. CI runs the whole suite on
-every PR.
+every PR. For the real thing, [`e2e/smoke-local.mjs`](e2e/smoke-local.mjs)
+(`pnpm smoke:local`) runs the actual WebLLM model over WebGPU through a blank
+sheet list prompt and the Classify starter and checks the exported CSVs; it
+downloads the model once into a browser profile and is not part of CI.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules and
 [SECURITY.md](SECURITY.md) for the threat model (short version: no backend

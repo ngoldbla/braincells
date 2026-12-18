@@ -64,6 +64,13 @@ If Playwright complains about a missing browser, run
 `pnpm exec playwright install chromium`, or point the suite at an existing
 binary with `E2E_CHROMIUM=/path/to/chrome node e2e/verify.mjs`.
 
+After changing the on-device (`src/lib/ai/local.ts`) or generation path, also
+run the real-model smoke test on a WebGPU machine: `pnpm build && pnpm smoke:local`
+(after `E2E_CHROMIUM=...` if needed). It downloads the smallest model once into
+a browser profile (`SMOKE_PROFILE` to reuse or relocate it) and verifies real
+fill output and CSV export; the mocked CI e2e suite can't catch runtime-only
+WebLLM regressions.
+
 ## Layout
 
 ```
@@ -72,7 +79,8 @@ src/lib/openrouter OAuth PKCE flow + API client (key stays in the browser)
 src/lib/ai/        AI columns: templating, batching, budget, scheduler
 src/components/    React components (grid, dialogs, cards)
 src/app/           Next.js App Router pages (static export)
-e2e/verify.mjs     end-to-end browser suite
+e2e/verify.mjs     end-to-end browser suite (mocked network + stubbed WebLLM)
+e2e/smoke-local.mjs real WebLLM on-device smoke test (WebGPU machine)
 docs/              PRD and architecture decision records
 ```
 
