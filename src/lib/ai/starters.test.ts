@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   buildStarters,
   emptyTemplateRefs,
+  findStarter,
   pickStarterSource,
   sheetLooksEmpty,
+  starterPreset,
+  uniqueColumnName,
 } from './starters';
 import { extractRefs } from './template';
 
@@ -67,5 +70,26 @@ describe('column starters', () => {
     expect(sheetLooksEmpty(cols, ['A', 'B', 'C'])).toBe(true);
     expect(sheetLooksEmpty(cols, ['A', 'B'])).toBe(false);
     expect(sheetLooksEmpty([], [])).toBe(true);
+  });
+
+  it('builds a collision-free preset for a named starter', () => {
+    const preset = starterPreset(columns, 'classify');
+    expect(preset).toEqual({
+      id: 'classify',
+      label: 'Classify',
+      name: 'sentiment',
+      template: 'Classify the sentiment of {{review}} as positive, negative, or mixed.',
+    });
+    expect(findStarter(columns, 'nope')).toBeNull();
+    expect(starterPreset(columns, 'nope')).toBeNull();
+    const withSentiment = [...columns, { name: 'sentiment', type: 'VARCHAR' }];
+    expect(starterPreset(withSentiment, 'classify')?.name).toBe('sentiment_2');
+    expect(
+      uniqueColumnName('sentiment', [
+        ...withSentiment,
+        { name: 'sentiment_2', type: 'VARCHAR' },
+      ]),
+    ).toBe('sentiment_3');
+    expect(uniqueColumnName('fresh', columns)).toBe('fresh');
   });
 });

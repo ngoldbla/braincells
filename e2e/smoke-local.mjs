@@ -5,8 +5,10 @@
  * (~300 MB for Qwen 0.5B, cached in the browser profile for later runs).
  *
  * What it proves:
- *  1. A blank sheet fills 20 list cells in one batch with a saved CSV check.
- *  2. Importing 6 reviews and clicking the "Classify" starter prompt fills all
+ *  1. First-run example: Try an example opens a review sheet with the AI
+ *     column dialog pre-filled; Create & generate fills all 8 sentiments.
+ *  2. A blank sheet fills 20 list cells in one batch with a saved CSV check.
+ *  3. Importing 6 reviews and clicking the "Classify" starter prompt fills all
  *     6 sentiment cells correctly, with the exported CSV checked.
  *
  * Usage:
@@ -179,6 +181,79 @@ try {
     }
     cells.push(cur);
     return cells;
+  }
+
+  // Scenario E: first-run example — Try an example opens the reviews with the
+  // AI column dialog pre-filled and generates all 8 sentiment cells.
+  try {
+    console.log(ts(), '--- Scenario E: first-run example (Try an example) ---');
+    await page.goto(BASE, { waitUntil: 'networkidle' });
+    await page.waitForSelector('button:has-text("Try an example")', {
+      timeout: 60000,
+    });
+    await page.click('button:has-text("Try an example")');
+    await page.waitForSelector('canvas', { timeout: 30000 });
+    await page.waitForSelector('text=Ready to try', { timeout: 15000 });
+    const name = await page.locator('input[placeholder="sentiment"]').inputValue();
+    const template = await page.locator('textarea').inputValue();
+    if (
+      name !== 'sentiment' ||
+      template !== 'Classify the sentiment of {{review}} as positive, negative, or mixed.'
+    ) {
+      throw new Error(
+        `example preset did not prefill: name="${name}" template="${template}"`,
+      );
+    }
+    if (process.env.SMOKE_MODEL) {
+      await page.selectOption('select[aria-label="Model"]', MODEL);
+    }
+    const selected = await page.locator('select[aria-label="Model"]').inputValue();
+    if (!selected.startsWith('local/')) {
+      throw new Error(`expected default on-device model, got ${selected}`);
+    }
+    await page.click('button:has-text("Create & generate")');
+    const banner = await waitForBanner('sentiment');
+    if (!/8 cells generated/.test(banner)) {
+      throw new Error(`expected 8 generated cells, banner: ${banner}`);
+    }
+    const csv = await exportCsv('example');
+    const lines = csv.trim().split(/\r?\n/);
+    const header = parseCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
+    const labelIndex = header.findIndex((h) => /sentiment/.test(h));
+    if (labelIndex < 0) {
+      throw new Error(`sentiment column missing from export: ${lines[0]}`);
+    }
+    const values = lines.slice(1).map((l) => parseCsvLine(l)[labelIndex]?.trim() ?? '');
+    if (values.length !== 8 || values.some((v) => !v)) {
+      throw new Error(
+        `expected 8 filled sentiment cells, got: ${JSON.stringify(values)}`,
+      );
+    }
+    // Example reviews in sheet order: positive, negative, mixed, positive,
+    // negative, mixed, positive, negative.
+    const expect = [
+      /positive/i,
+      /negative/i,
+      /mixed|neutral/i,
+      /positive/i,
+      /negative/i,
+      /mixed|neutral/i,
+      /positive/i,
+      /negative/i,
+    ];
+    const matches = values.filter((v, i) => expect[i].test(v)).length;
+    console.log(ts(), 'example sentiments:', values.join(' | '));
+    if (matches < 6) {
+      throw new Error(
+        `only ${matches}/8 example sentiments matched the expected class: ${values}`,
+      );
+    }
+    ok(
+      `Try an example pre-filled Classify and filled 8 real sentiment cells (${matches}/8 matched)`,
+    );
+  } catch (err) {
+    failures++;
+    console.log(ts(), 'FAIL scenario E:', err.message);
   }
 
   // Scenario A: blank sheet, 20-row list prompt in one batch, real model.

@@ -1278,6 +1278,191 @@ try {
   fail('OpenRouter data-policy failure path', e.message);
 }
 
+// 15. First-run example: home → Try an example opens a prepared sheet with
+// the Classify starter pre-filled, and Create & generate fills all 8 reviews.
+try {
+  const exampleCtx = await browser.newContext({ acceptDownloads: true });
+  const ep = await exampleCtx.newPage();
+  try {
+    await ep.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+      globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+        onProgress('preparing on-device model — 100%');
+        return {
+          complete: async ({ prompt }) => {
+            const rowsMatch = prompt.match(/# Rows\n(\[.*\])\s*$/s);
+            if (rowsMatch) {
+              return JSON.stringify(
+                JSON.parse(rowsMatch[1]).map((row) =>
+                  row.review ? 'local:review' : 'local:?',
+                ),
+              );
+            }
+            return 'local:single';
+          },
+        };
+      };
+    });
+    await ep.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await ep.waitForSelector('button:has-text("Try an example")', {
+      timeout: 60000,
+    });
+    await ep.click('button:has-text("Try an example")');
+    await ep.waitForSelector('canvas', { timeout: 30000 });
+    await ep.waitForSelector('text=Ready to try', { timeout: 15000 });
+    const exName = await ep.locator('input[placeholder="sentiment"]').inputValue();
+    const exTemplate = await ep.locator('textarea').inputValue();
+    if (
+      exName !== 'sentiment' ||
+      exTemplate !==
+        'Classify the sentiment of {{review}} as positive, negative, or mixed.'
+    ) {
+      throw new Error(`example preset wrong: name="${exName}" template="${exTemplate}"`);
+    }
+    if (
+      (await ep.locator('button:has-text("Classify")').getAttribute('aria-pressed')) !==
+      'true'
+    ) {
+      throw new Error('Classify starter chip should be highlighted by the preset');
+    }
+    await ep.waitForFunction(
+      () =>
+        document
+          .querySelector('select[aria-label="Model"]')
+          ?.value.startsWith('local/') ?? false,
+      null,
+      { timeout: 10000 },
+    );
+    ok('Try an example opens a review sheet with the Classify starter pre-filled');
+
+    await ep.click('button:has-text("Create & generate")');
+    await ep.waitForSelector('text=AI column "sentiment": 8 cells generated', {
+      timeout: 60000,
+    });
+    await ep.waitForFunction(() => !location.search.includes('starter='), null, {
+      timeout: 10000,
+    });
+    const [download] = await Promise.all([
+      ep.waitForEvent('download', { timeout: 60000 }),
+      ep.click('button.uppercase:has-text("csv")'),
+    ]);
+    const csv = fs.readFileSync(await download.path(), 'utf8');
+    const csvLines = csv.trim().split(/\r?\n/);
+    const header = csvLines[0];
+    if (
+      csvLines.length !== 9 ||
+      !header.includes('review') ||
+      !header.includes('product') ||
+      !header.includes('sentiment')
+    ) {
+      throw new Error(`unexpected example CSV (${csvLines.length} lines): ${csv}`);
+    }
+    if ((csv.match(/local:review/g) ?? []).length !== 8) {
+      throw new Error(`expected 8 filled sentiment cells in CSV:\n${csv}`);
+    }
+    ok('example dialog generated all 8 real-path cells in one click and exported them');
+  } finally {
+    await exampleCtx.close();
+  }
+} catch (e) {
+  fail('first-run example flow', e.message);
+}
+
+// 15b. No WebGPU + no key: the example dialog explains why on-device models
+// can't run and connects OpenRouter in place, returning to the same pre-filled
+// dialog and generating the column with the free cloud model.
+try {
+  const noGpuCtx = await browser.newContext();
+  const np = await noGpuCtx.newPage();
+  try {
+    await noGpuCtx.route('https://openrouter.ai/**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/auth') {
+        const cb = new URL(url.searchParams.get('callback_url'));
+        cb.searchParams.set('code', 'mock-auth-code');
+        return route.fulfill({ status: 302, headers: { location: cb.toString() } });
+      }
+      if (url.pathname === '/api/v1/auth/keys') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ key: 'sk-or-v1-mocked-key' }),
+        });
+      }
+      if (url.pathname === '/api/v1/models') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            data: [{ id: 'mock/mock-model:free', name: 'Mock Free' }],
+          }),
+        });
+      }
+      if (url.pathname === '/api/v1/chat/completions') {
+        const req = route.request().postDataJSON();
+        const userMsg =
+          [...(req.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ??
+          '';
+        const rowsMatch = userMsg.match(/# Rows\n(\[.*\])\s*$/s);
+        const content = rowsMatch
+          ? JSON.stringify(
+              JSON.parse(rowsMatch[1]).map((row) =>
+                row.review ? `echo:${row.review}` : 'echo:?',
+              ),
+            )
+          : 'Brain Cells is connected.';
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            model: 'mock/mock-model:free',
+            choices: [{ message: { content } }],
+          }),
+        });
+      }
+      return route.fulfill({ status: 404, body: 'unmocked' });
+    });
+    await np.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: undefined,
+      });
+    });
+    await np.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await np.waitForSelector('button:has-text("Try an example")', {
+      timeout: 60000,
+    });
+    await np.click('button:has-text("Try an example")');
+    await np.waitForSelector('canvas', { timeout: 30000 });
+    await np.waitForSelector("text=can't run WebGPU", { timeout: 15000 });
+    await np.click('button:has-text("Connect OpenRouter")');
+    await np.waitForSelector('text=Welcome back', { timeout: 30000 });
+    const kept = await np.locator('textarea').inputValue();
+    if (!kept.includes('{{review}}')) {
+      throw new Error(`prompt not kept across connect: "${kept}"`);
+    }
+    await np.waitForFunction(
+      () =>
+        document.querySelector('select[aria-label="Model"]')?.value ===
+        'mock/mock-model:free',
+      null,
+      { timeout: 15000 },
+    );
+    await np.click('button:has-text("Create & generate")');
+    await np.waitForSelector('text=AI column "sentiment": 8 cells generated', {
+      timeout: 60000,
+    });
+    ok(
+      'no-WebGPU browser connects OpenRouter from the dialog, returns to the kept prompt, and generates',
+    );
+  } finally {
+    await noGpuCtx.close();
+  }
+} catch (e) {
+  fail('in-dialog OpenRouter connect flow', e.message);
+}
+
 // --- teardown & summary -----------------------------------------------------
 await browser.close();
 served.kill();

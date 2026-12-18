@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearKey, getStoredKey, storeKey, takeStoredVerifier } from './connection';
+import {
+  clearKey,
+  getStoredKey,
+  safeReturnTo,
+  storeKey,
+  takeStoredReturnTo,
+  takeStoredVerifier,
+} from './connection';
 
 function fakeStorage(overrides: Partial<Storage> = {}): Storage {
   const map = new Map<string, string>();
@@ -53,5 +60,33 @@ describe('PKCE verifier hand-off', () => {
     vi.stubGlobal('sessionStorage', storage);
     expect(takeStoredVerifier()).toBe('v123');
     expect(takeStoredVerifier()).toBeNull();
+  });
+});
+
+describe('OAuth return destination', () => {
+  it('only allows same-origin app paths', () => {
+    expect(safeReturnTo('/sheet/?id=abc&ai=1')).toBe('/sheet/?id=abc&ai=1');
+    expect(safeReturnTo('/')).toBe('/');
+    expect(safeReturnTo('https://evil.example/x')).toBeNull();
+    expect(safeReturnTo('//evil.example/x')).toBeNull();
+    expect(safeReturnTo('/\\evil.example')).toBeNull();
+    expect(safeReturnTo('/ok\r\nSet-Cookie: x')).toBeNull();
+    expect(safeReturnTo('')).toBeNull();
+    expect(safeReturnTo(null)).toBeNull();
+  });
+
+  it('is one-shot and rejects off-app stored values', () => {
+    const storage = fakeStorage();
+    storage.setItem('braincells.openrouter.returnTo', '/sheet/?id=abc&ai=1');
+    vi.stubGlobal('sessionStorage', storage);
+    expect(takeStoredReturnTo()).toBe('/sheet/?id=abc&ai=1');
+    expect(takeStoredReturnTo()).toBeNull();
+
+    storage.setItem('braincells.openrouter.returnTo', 'https://evil.example/');
+    expect(takeStoredReturnTo()).toBeNull();
+    expect(storage.getItem('braincells.openrouter.returnTo')).toBeNull();
+
+    vi.stubGlobal('sessionStorage', undefined);
+    expect(takeStoredReturnTo()).toBeNull();
   });
 });

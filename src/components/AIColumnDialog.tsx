@@ -60,14 +60,20 @@ export function AIColumnDialog({
   columns,
   /** Columns with no non-empty cell; used to guide blank-sheet templates. */
   emptyColumns = [],
+  /** Pre-filled values for a new column (e.g. the first-run example starter). */
+  preset,
   /** When set, an existing AI column is being edited (name fixed). */
   existing,
+  /** OAuth connect that returns to this dialog; falls back to the home link. */
+  onConnectOpenRouter,
   onSubmit,
   onCancel,
 }: {
   columns: ColumnInfo[];
   emptyColumns?: string[];
+  preset?: { name: string; template: string; note?: string } | null;
   existing?: { column: string; template: string; model: string } | null;
+  onConnectOpenRouter?: (draft: { name: string; template: string }) => void;
   onSubmit: (config: AIColumnConfig) => void;
   onCancel: () => void;
 }) {
@@ -75,8 +81,8 @@ export function AIColumnDialog({
   // A credited account (detected from /auth/key on connect) may pick paid
   // models; a free account only sees the :free tier to avoid errors it can't pay past.
   const paidEligible = useMemo(() => isPaidEligible(), []);
-  const [name, setName] = useState(existing?.column ?? '');
-  const [template, setTemplate] = useState(existing?.template ?? '');
+  const [name, setName] = useState(existing?.column ?? preset?.name ?? '');
+  const [template, setTemplate] = useState(existing?.template ?? preset?.template ?? '');
   const templateRef = useRef<HTMLTextAreaElement>(null);
   const [model, setModel] = useState(existing?.model ?? '');
   // Providers start batched: 20 rows for unmetered local models (Qwen 0.5B
@@ -362,6 +368,11 @@ export function AIColumnDialog({
           });
         }}
       >
+        {!existing && preset?.note && (
+          <p className="rounded-sm border border-info-border bg-surface-soft px-3 py-2 text-sm text-body">
+            {preset.note}
+          </p>
+        )}
         {!existing && (
           <label className="block">
             <span className="mb-1 block text-sm text-muted">Column name</span>
@@ -524,20 +535,41 @@ export function AIColumnDialog({
           {!hasKey && canUseLocal && (
             <span className="mt-1 block text-sm text-muted">
               No OpenRouter key connected — on-device models still work.{' '}
-              <Link href="/" className="text-link underline active:text-link-active">
-                Connect on the home page
-              </Link>{' '}
-              for the cloud free tier.
+              {onConnectOpenRouter ? (
+                <button
+                  type="button"
+                  onClick={() => onConnectOpenRouter({ name, template })}
+                  className="text-link underline active:text-link-active"
+                >
+                  Connect OpenRouter
+                </button>
+              ) : (
+                <Link href="/" className="text-link underline active:text-link-active">
+                  Connect OpenRouter
+                </Link>
+              )}{' '}
+              for the cloud free tier — you&apos;ll come right back here.
             </span>
           )}
           {!hasKey && localMode === 'none' && !(endpointModels?.length ?? 0) && (
             <span className="mt-1 block text-sm text-muted">
               No OpenRouter key connected, and this browser can&apos;t run WebGPU
               on-device models.{' '}
-              <Link href="/" className="text-link underline active:text-link-active">
-                Connect on the home page
-              </Link>{' '}
-              or configure a local server below.
+              {onConnectOpenRouter ? (
+                <button
+                  type="button"
+                  onClick={() => onConnectOpenRouter({ name, template })}
+                  className="text-link underline active:text-link-active"
+                >
+                  Connect OpenRouter
+                </button>
+              ) : (
+                <Link href="/" className="text-link underline active:text-link-active">
+                  Connect OpenRouter
+                </Link>
+              )}{' '}
+              for the free cloud tier — you&apos;ll come right back here — or configure a
+              local server below.
             </span>
           )}
           {localSelected && localMode === 'f32' && (

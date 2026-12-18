@@ -2,12 +2,13 @@
 
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { type AIColumnConfig, AIColumnDialog } from '@/components/AIColumnDialog';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
 import { PromptDialog } from '@/components/PromptDialog';
 import { getBudget, remaining } from '@/lib/ai/budget';
+import { clearDialogDraft, saveDialogDraft, takeDialogDraft } from '@/lib/ai/dialogDraft';
 import { isEndpointModel } from '@/lib/ai/endpoint';
 import { type GenerateProgress, generateColumn } from '@/lib/ai/generate';
 import {
@@ -19,6 +20,7 @@ import {
 } from '@/lib/ai/lifecycle';
 import { isLocalModel } from '@/lib/ai/local';
 import { createProvider } from '@/lib/ai/provider';
+import { type StarterId, starterPreset } from '@/lib/ai/starters';
 import { extractRefs } from '@/lib/ai/template';
 import {
   addColumn,
@@ -41,7 +43,7 @@ import {
 } from '@/lib/duckdb/engine';
 import type { ColumnInfo, ColumnMeta, ExportFormat, SheetMeta } from '@/lib/duckdb/types';
 import { downloadBytes, formatCount } from '@/lib/format';
-import { getStoredKey } from '@/lib/openrouter/connection';
+import { getStoredKey, startConnect } from '@/lib/openrouter/connection';
 
 // The grid draws to <canvas>; skip prerendering it.
 const SheetGrid = dynamic(
@@ -56,7 +58,13 @@ const EXPORT_MIME: Record<ExportFormat, string> = {
 };
 
 function SheetView() {
-  const sheetId = useSearchParams().get('id');
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const sheetId = searchParams.get('id');
+  // One-shot deep links: ?starter=classify pre-fills a new AI column dialog
+  // (the first-run example), ?ai=1 just opens it (returning from OpenRouter).
+  const requestedStarter = searchParams.get('starter');
+  const requestedAi = searchParams.get('ai') === '1';
   const [meta, setMeta] = useState<SheetMeta | null>(null);
   const [columns, setColumns] = useState<ColumnInfo[] | null>(null);
   const [columnMeta, setColumnMeta] = useState<ColumnMeta[]>([]);
@@ -74,7 +82,16 @@ function SheetView() {
     | { kind: 'rename-sheet' }
     | { kind: 'rename-column'; name: string }
     | { kind: 'drop-column'; name: string }
-    | { kind: 'ai-column'; existingName?: string }
+    | {
+        kind: 'ai-column';
+        existingName?: string;
+        preset?: {
+          name: string;
+          template: string;
+          note?: string;
+          starterId?: StarterId;
+        };
+      }
     | { kind: 'view-prompt'; column: string; rowId: number }
     | null
   >(null);
@@ -113,6 +130,37 @@ function SheetView() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Open the AI column dialog for a deep link once the sheet's columns are
+  // known (the starter needs the review column), then strip the one-shot
+  // params so closing the dialog or reloading doesn't reopen it.
+  const autoDialogRef = useRef(false);
+  useEffect(() => {
+    if (autoDialogRef.current || !sheetId || !columns || columns.length === 0) return;
+    if (requestedStarter === null && !requestedAi) return;
+    autoDialogRef.current = true;
+    const draft = requestedAi ? takeDialogDraft() : null;
+    const starter = requestedStarter ? starterPreset(columns, requestedStarter) : null;
+    let preset:
+      | { name: string; template: string; note?: string; starterId?: StarterId }
+      | undefined;
+    if (draft) {
+      preset = {
+        name: draft.name,
+        template: draft.template,
+        note: 'Welcome back — your prompt was kept while you connected OpenRouter. Click Create & generate to run it.',
+      };
+    } else if (starter) {
+      preset = {
+        name: starter.name,
+        template: starter.template,
+        starterId: starter.id,
+        note: `Ready to try: the ${starter.label} starter is pre-filled. Click Create & generate to fill the ${starter.name} column, or edit the prompt first.`,
+      };
+    }
+    setDialog({ kind: 'ai-column', preset });
+    router.replace(`/sheet/?id=${sheetId}`);
+  }, [sheetId, columns, requestedStarter, requestedAi, router]);
 
   // Name the tab after the open sheet so several sheets are distinguishable.
   useEffect(() => {
@@ -505,6 +553,7 @@ function SheetView() {
         <AIColumnDialog
           columns={columns}
           emptyColumns={emptyColumns}
+          preset={dialog.preset}
           existing={(() => {
             if (!dialog.existingName) return null;
             const m = columnMeta.find(
@@ -514,6 +563,26 @@ function SheetView() {
               ? { column: m.name, template: m.prompt ?? '', model: m.model ?? '' }
               : { column: dialog.existingName, template: '', model: '' };
           })()}
+          onConnectOpenRouter={(draft) => {
+            if (dialog.existingName) {
+              // Editing an existing column: come back to the sheet itself.
+              void startConnect(`/sheet/?id=${sheetId}`);
+              return;
+            }
+            if (draft.template.trim()) {
+              // Keep whatever prompt/name is in the dialog across OAuth.
+              saveDialogDraft(draft);
+            } else {
+              // Never let an abandoned earlier attempt's draft win over the
+              // starter preset or a fresh dialog on return.
+              clearDialogDraft();
+            }
+            const params = new URLSearchParams({ id: sheetId, ai: '1' });
+            if (!draft.template.trim() && dialog.preset?.starterId) {
+              params.set('starter', dialog.preset.starterId);
+            }
+            void startConnect(`/sheet/?${params.toString()}`);
+          }}
           onSubmit={(config) => startGeneration(config, !dialog.existingName)}
           onCancel={() => setDialog(null)}
         />

@@ -25,6 +25,7 @@ import {
   subscribeEngineIssues,
 } from '@/lib/duckdb/engine';
 import type { SheetInfo } from '@/lib/duckdb/types';
+import { EXAMPLE_SHEET_NAME, exampleSheetFile } from '@/lib/example';
 import { downloadBytes, formatBytes, formatCount } from '@/lib/format';
 
 export default function HomePage() {
@@ -82,6 +83,18 @@ export default function HomePage() {
       // list (below the fold) made "New blank sheet" and "Import" look like
       // they did nothing.
       if (created.length > 0) router.push(`/sheet/?id=${created[0]}`);
+    });
+
+  // First run without hunting for a file: create a fresh example sheet and
+  // open it with the Classify starter pre-filled in the AI column dialog.
+  const handleExample = () =>
+    run('example', async () => {
+      const existing = await listSheets();
+      const names = new Set(existing.map((s) => s.name));
+      let name = EXAMPLE_SHEET_NAME;
+      for (let n = 2; names.has(name); n++) name = `${EXAMPLE_SHEET_NAME} ${n}`;
+      const [id] = await importFile(exampleSheetFile(name));
+      router.push(`/sheet/?id=${id}&starter=classify`);
     });
 
   const handleBackup = () =>
@@ -223,6 +236,13 @@ export default function HomePage() {
               <button
                 className="btn-primary"
                 disabled={busy !== null}
+                onClick={handleExample}
+              >
+                {busy === 'example' ? 'Loading example…' : 'Try an example'}
+              </button>
+              <button
+                className="btn-secondary"
+                disabled={busy !== null}
                 onClick={() =>
                   run('create', async () => {
                     const id = await createSheet('Untitled sheet');
@@ -247,7 +267,13 @@ export default function HomePage() {
                 Paste a table
               </button>
             </div>
-            <p className="mt-6 text-[11px] font-medium uppercase tracking-[0.2em] text-muted">
+            <p className="mt-5 max-w-xl text-sm leading-relaxed tracking-[0.16px] text-muted">
+              <span className="font-medium text-ink">Try an example</span> opens 8
+              customer reviews with the AI column dialog ready to fill a sentiment column.
+              The first run downloads the free on-device model once (~0.3 GB) — no key or
+              account needed, or connect OpenRouter to use the free cloud tier.
+            </p>
+            <p className="mt-4 text-[11px] font-medium uppercase tracking-[0.2em] text-muted">
               No sign-up · Works offline · Scales to 100k rows
             </p>
           </div>
@@ -334,7 +360,8 @@ export default function HomePage() {
               <p className="py-10 text-sm text-muted">Loading your sheets…</p>
             ) : sheets.length === 0 ? (
               <p className="border-b border-hairline py-10 text-sm text-muted">
-                No sheets yet. Import a file below, or create a blank sheet to start.
+                No sheets yet. Try the example above, import a file below, or create a
+                blank sheet to start.
               </p>
             ) : (
               <ul>

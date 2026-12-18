@@ -30,11 +30,16 @@ every PR:
   as they arrive, and every run is a persistent job stored next to the data:
   close the tab mid-run or run out of budget, and generation resumes on its
   own the next time you open the sheet — no button to press.
+- **First-run example**: *Try an example* on the home page creates a small
+  sheet of customer reviews and opens the AI column dialog with the Classify
+  starter pre-filled, so a first visit fills a real column in one click. In
+  browsers without WebGPU (no on-device model), the dialog connects OpenRouter
+  in place and returns to the same prompt.
 - **On-device models (zero-key)**: on a WebGPU-capable browser, the model
   picker also offers models that run entirely on your machine via
   [WebLLM](https://github.com/mlc-ai/web-llm) — Qwen 2.5 0.5B, Qwen 2.5 1.5B,
   SmolLM2 1.7B — with no OpenRouter account, no request budget, and no sheet
-  data leaving the device. The weights download once (0.5-1.8 GB, from
+  data leaving the device. The weights download once (0.3-1.1 GB, from
   Hugging Face's CDN) and are cached by the browser. Verified in a real
   browser: Qwen 0.5B and Qwen 1.5B fill a 20-row list prompt in one pass and
   classify sentiment accurately; SmolLM2 1.7B classifies sentiment accurately
@@ -121,10 +126,12 @@ Then deploy `out/` to any static host: Vercel (Hobby tier is enough by
 design), Cloudflare Pages, GitHub Pages, or a plain file server. There is
 nothing else to configure — no database, no secrets.
 
-On first visit you get a blank slate; import a file or create a blank sheet
-and everything persists in that browser until you delete it.
+On first visit you get a blank slate: click **Try an example** to start from a
+small reviews sheet with the AI column dialog pre-filled, import a file, or
+create a blank sheet — and everything persists in that browser until you delete
+it.
 
-![Brain Cells home screen on first visit: a headline, a New blank sheet button, and a drag-and-drop import area for CSV, TSV, XLSX, and Parquet files](docs/screenshots/home-empty.png)
+![Brain Cells home screen on first visit: a headline, a blank sheet list, and a drag-and-drop import area for CSV, TSV, XLSX, and Parquet files](docs/screenshots/home-empty.png)
 
 Since your data lives only in one browser profile, the app asks for
 persistent storage (`navigator.storage.persist()`) and puts backup and export

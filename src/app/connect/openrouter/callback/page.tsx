@@ -3,7 +3,11 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
-import { storeKey, takeStoredVerifier } from '@/lib/openrouter/connection';
+import {
+  storeKey,
+  takeStoredReturnTo,
+  takeStoredVerifier,
+} from '@/lib/openrouter/connection';
 import { exchangeCodeForKey } from '@/lib/openrouter/pkce';
 
 function CallbackHandler() {
@@ -30,7 +34,9 @@ function CallbackHandler() {
     exchangeCodeForKey(code, verifier)
       .then((key) => {
         storeKey(key);
-        router.replace('/');
+        // Return to the sheet/dialog the user left (e.g. the example's AI
+        // column dialog); a normal connect from home still lands on home.
+        router.replace(takeStoredReturnTo() ?? '/');
       })
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   }, [params, router]);

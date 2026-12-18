@@ -7,6 +7,7 @@ import { buildAuthUrl, computeCodeChallenge, generateCodeVerifier } from './pkce
 
 const KEY_STORAGE = 'braincells.openrouter.key';
 const VERIFIER_STORAGE = 'braincells.openrouter.verifier';
+const RETURN_STORAGE = 'braincells.openrouter.returnTo';
 
 export function getStoredKey(): string | null {
   try {
@@ -39,10 +40,47 @@ export function callbackUrl(): string {
   return new URL('/connect/openrouter/callback/', window.location.origin).toString();
 }
 
-/** Start the PKCE flow: stash the verifier and go to openrouter.ai. */
-export async function startConnect(): Promise<void> {
+/**
+ * Only same-origin app paths may be used as an OAuth return destination,
+ * so a stored value can never redirect the tab off the app.
+ */
+export function safeReturnTo(path: string | null | undefined): string | null {
+  if (!path) return null;
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) {
+    return null;
+  }
+  if (/[\r\n]/.test(path)) return null;
+  return path;
+}
+
+/**
+ * Where to send the tab after OAuth finishes (the sheet/dialog the user left).
+ * One-shot: consumed on the callback so a later connect lands on home.
+ */
+export function takeStoredReturnTo(): string | null {
+  try {
+    const path = safeReturnTo(sessionStorage.getItem(RETURN_STORAGE));
+    sessionStorage.removeItem(RETURN_STORAGE);
+    return path;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Start the PKCE flow: stash the verifier (and optional in-app return path)
+ * and go to openrouter.ai.
+ */
+export async function startConnect(returnTo?: string): Promise<void> {
   const verifier = generateCodeVerifier();
   sessionStorage.setItem(VERIFIER_STORAGE, verifier);
+  try {
+    const safe = safeReturnTo(returnTo);
+    if (safe) sessionStorage.setItem(RETURN_STORAGE, safe);
+    else sessionStorage.removeItem(RETURN_STORAGE);
+  } catch {
+    // Return-to is a convenience; the callback falls back to home.
+  }
   const challenge = await computeCodeChallenge(verifier);
   window.location.href = buildAuthUrl(callbackUrl(), challenge);
 }

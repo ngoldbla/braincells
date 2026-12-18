@@ -1,9 +1,11 @@
 import type { ColumnInfo } from '@/lib/duckdb/types';
 import { extractRefs } from './template';
 
+export type StarterId = 'classify' | 'summarize' | 'extract' | 'translate';
+
 export interface ColumnStarter {
   /** Stable id, used by tests and e2e. */
-  id: 'classify' | 'summarize' | 'extract' | 'translate';
+  id: StarterId;
   /** Button label in the AI column dialog. */
   label: string;
   /** Suggested output column name. */
@@ -26,11 +28,6 @@ export function pickStarterSource(columns: ColumnInfo[]): string | null {
 }
 
 /**
- * One-click prompts for the AI column dialog so a new user can fill a column
- * without writing a template. Every template uses exactly one {{column}}
- * reference into an existing column.
- */
-/**
  * Template references that exist on the sheet but are entirely empty.
  * Generation skips rows when all referenced inputs are blank, so a template
  * pointing only at empty columns can never fill a cell.
@@ -52,6 +49,11 @@ export function sheetLooksEmpty(columns: ColumnInfo[], emptyColumns: string[]): 
   return columns.every((c) => empty.has(c.name));
 }
 
+/**
+ * One-click prompts for the AI column dialog so a new user can fill a column
+ * without writing a template. Every template uses exactly one {{column}}
+ * reference into an existing column.
+ */
 export function buildStarters(columns: ColumnInfo[]): ColumnStarter[] {
   const source = pickStarterSource(columns) ?? 'text';
   const ref = `{{${source}}}`;
@@ -81,4 +83,41 @@ export function buildStarters(columns: ColumnInfo[]): ColumnStarter[] {
       template: `Translate ${ref} into English.`,
     },
   ];
+}
+
+/** Find a starter by id (e.g. from a URL param), ignoring unknown ids. */
+export function findStarter(columns: ColumnInfo[], id: string): ColumnStarter | null {
+  return buildStarters(columns).find((s) => s.id === id) ?? null;
+}
+
+/** An output column name not already taken on the sheet. */
+export function uniqueColumnName(base: string, columns: ColumnInfo[]): string {
+  const taken = new Set(columns.map((c) => c.name));
+  if (!taken.has(base)) return base;
+  for (let i = 2; ; i++) {
+    const candidate = `${base}_${i}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+export interface StarterPreset {
+  id: StarterId;
+  label: string;
+  name: string;
+  template: string;
+}
+
+/**
+ * A ready-to-submit dialog preset for a starter: its prompt, plus a column
+ * name that doesn't collide with existing columns.
+ */
+export function starterPreset(columns: ColumnInfo[], id: string): StarterPreset | null {
+  const starter = findStarter(columns, id);
+  if (!starter) return null;
+  return {
+    id: starter.id,
+    label: starter.label,
+    name: uniqueColumnName(starter.columnName, columns),
+    template: starter.template,
+  };
 }
