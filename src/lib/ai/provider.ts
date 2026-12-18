@@ -5,6 +5,7 @@
  * via WebLLM — no key, no requests, no budget.
  */
 import { OpenRouterRequestError, runCompletion } from '../openrouter/client';
+import { CloudRequestError, completeViaCloud, isCloudModel } from './cloudEndpoint';
 import { completeViaEndpoint, EndpointRequestError, isEndpointModel } from './endpoint';
 import { completeLocally, isLocalModel, prepareLocalEngine } from './local';
 
@@ -29,7 +30,8 @@ export interface CompletionRequest {
 
 export interface CompletionProvider {
   /** 'openrouter' requests are throttled and budget-metered; 'local'
-   * (in-browser WebGPU) and 'endpoint' (local llama.cpp server) are not. */
+   * (in-browser WebGPU), 'endpoint' (local llama.cpp server), and
+   * bring-your-own cloud endpoints are not. */
   kind: 'openrouter' | 'local' | 'endpoint';
   /** One-time setup (e.g. the model weight download), reporting progress.
    * `signal` aborts waiting on the boot (the download itself may continue and
@@ -66,6 +68,40 @@ export function createProvider(model: string, apiKey: string | null): Completion
             err.status < 500
           ) {
             const text = await completeViaEndpoint(model, {
+              ...req,
+              responseSchema: undefined,
+            });
+            schemaRejected = true;
+            return text;
+          }
+          throw err;
+        }
+      },
+    };
+  }
+  // Bring-your-own cloud endpoints (Google Gemini, Groq): key lives in
+  // localStorage; retry a 4xx schema rejection without the schema like the
+  // local server path does.
+  if (isCloudModel(model)) {
+    let schemaRejected = false;
+    return {
+      kind: 'endpoint',
+      prepare: async () => {},
+      complete: async (req) => {
+        const responseSchema = schemaRejected ? undefined : req.responseSchema;
+        try {
+          return await completeViaCloud(model, { ...req, responseSchema });
+        } catch (err) {
+          if (
+            responseSchema &&
+            err instanceof CloudRequestError &&
+            err.status >= 400 &&
+            err.status < 500 &&
+            err.status !== 401 &&
+            err.status !== 403 &&
+            err.status !== 429
+          ) {
+            const text = await completeViaCloud(model, {
               ...req,
               responseSchema: undefined,
             });

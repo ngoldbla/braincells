@@ -39,9 +39,10 @@ pnpm e2e        # browser end-to-end suite (run pnpm build first)
 ```
 
 The e2e suite drives real product flows in headless Chromium with
-openrouter.ai mocked at the network layer; it's the best documentation of how
-the app is supposed to behave. If you add a user-visible feature, add a check
-there. CI runs all of the above on every PR.
+openrouter.ai, Google Gemini, Groq, and the local server mocked at the network
+layer; it's the best documentation of how the app is supposed to behave. If
+you add a user-visible feature, add a check there. CI runs all of the above on
+every PR.
 
 ### Desktop app
 

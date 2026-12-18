@@ -269,9 +269,11 @@ export default function HomePage() {
             </div>
             <p className="mt-5 max-w-xl text-sm leading-relaxed tracking-[0.16px] text-muted">
               <span className="font-medium text-ink">Try an example</span> opens 8
-              customer reviews with the AI column dialog ready to fill a sentiment column.
-              The first run downloads the free on-device model once (~0.3 GB) — no key or
-              account needed, or connect OpenRouter to use the free cloud tier.
+              customer reviews and a quick 4-step guide. Step 1 is choosing where AI runs:
+              a small on-device model loads into this browser on first use (~0.3 GB,
+              temporary cache — no key needed), or bring your own endpoint — connect
+              OpenRouter, run a local Ollama or LM Studio server, or paste a free Google
+              Gemini or Groq key.
             </p>
             <p className="mt-4 text-[11px] font-medium uppercase tracking-[0.2em] text-muted">
               No sign-up · Works offline · Scales to 100k rows

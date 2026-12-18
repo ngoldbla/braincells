@@ -3,6 +3,7 @@ import {
   buildStarters,
   emptyTemplateRefs,
   findStarter,
+  INDEPENDENT_IDEAS,
   pickStarterSource,
   sheetLooksEmpty,
   starterPreset,
@@ -70,6 +71,31 @@ describe('column starters', () => {
     expect(sheetLooksEmpty(cols, ['A', 'B', 'C'])).toBe(true);
     expect(sheetLooksEmpty(cols, ['A', 'B'])).toBe(false);
     expect(sheetLooksEmpty([], [])).toBe(true);
+  });
+
+  it('builds starters for a chosen source column', () => {
+    const starters = buildStarters(columns, 'notes');
+    for (const starter of starters) {
+      expect(extractRefs(starter.template)).toEqual(['notes']);
+    }
+    // Unknown overrides fall back to the default text column.
+    expect(extractRefs(buildStarters(columns, 'missing')[0]?.template ?? '')).toEqual([
+      'review',
+    ]);
+  });
+
+  it('offers no-reference ideas with distinct names and no {{refs}}', () => {
+    expect(INDEPENDENT_IDEAS.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(INDEPENDENT_IDEAS.map((i) => i.id)).size).toBe(
+      INDEPENDENT_IDEAS.length,
+    );
+    expect(new Set(INDEPENDENT_IDEAS.map((i) => i.columnName)).size).toBe(
+      INDEPENDENT_IDEAS.length,
+    );
+    for (const idea of INDEPENDENT_IDEAS) {
+      expect(extractRefs(idea.template)).toEqual([]);
+      expect(idea.template.trim().length).toBeGreaterThan(0);
+    }
   });
 
   it('builds a collision-free preset for a named starter', () => {

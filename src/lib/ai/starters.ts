@@ -14,6 +14,39 @@ export interface ColumnStarter {
   template: string;
 }
 
+/** A standalone column prompt with no {{column}} reference. */
+export interface ColumnIdea {
+  id: string;
+  label: string;
+  columnName: string;
+  template: string;
+}
+
+/**
+ * Ready-made prompts for small columns that need no source data: the model
+ * generates one distinct value per row from its own knowledge.
+ */
+export const INDEPENDENT_IDEAS: ColumnIdea[] = [
+  {
+    id: 'cities',
+    label: 'World cities',
+    columnName: 'city',
+    template: 'Name one large world city.',
+  },
+  {
+    id: 'dog-breeds',
+    label: 'Dog breeds',
+    columnName: 'dog_breed',
+    template: 'Name one dog breed.',
+  },
+  {
+    id: 'product-names',
+    label: 'Product names',
+    columnName: 'product_name',
+    template: 'Invent one short product name for a reusable water bottle.',
+  },
+];
+
 const TEXT_TYPE = /CHAR|TEXT|STRING|VARCHAR/i;
 
 /**
@@ -54,8 +87,15 @@ export function sheetLooksEmpty(columns: ColumnInfo[], emptyColumns: string[]): 
  * without writing a template. Every template uses exactly one {{column}}
  * reference into an existing column.
  */
-export function buildStarters(columns: ColumnInfo[]): ColumnStarter[] {
-  const source = pickStarterSource(columns) ?? 'text';
+export function buildStarters(
+  columns: ColumnInfo[],
+  sourceOverride?: string,
+): ColumnStarter[] {
+  const override =
+    sourceOverride && columns.some((c) => c.name === sourceOverride)
+      ? sourceOverride
+      : null;
+  const source = override ?? pickStarterSource(columns) ?? 'text';
   const ref = `{{${source}}}`;
   return [
     {

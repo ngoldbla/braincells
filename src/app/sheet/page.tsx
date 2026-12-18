@@ -5,9 +5,11 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { type AIColumnConfig, AIColumnDialog } from '@/components/AIColumnDialog';
+import { GuidedTour } from '@/components/GuidedTour';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
 import { PromptDialog } from '@/components/PromptDialog';
 import { getBudget, remaining } from '@/lib/ai/budget';
+import { isCloudModel } from '@/lib/ai/cloudEndpoint';
 import { clearDialogDraft, saveDialogDraft, takeDialogDraft } from '@/lib/ai/dialogDraft';
 import { isEndpointModel } from '@/lib/ai/endpoint';
 import { type GenerateProgress, generateColumn } from '@/lib/ai/generate';
@@ -43,6 +45,7 @@ import {
 } from '@/lib/duckdb/engine';
 import type { ColumnInfo, ColumnMeta, ExportFormat, SheetMeta } from '@/lib/duckdb/types';
 import { downloadBytes, formatCount } from '@/lib/format';
+import { hasSeenGuide } from '@/lib/guide';
 import { getStoredKey, startConnect } from '@/lib/openrouter/connection';
 
 // The grid draws to <canvas>; skip prerendering it.
@@ -55,6 +58,12 @@ const EXPORT_MIME: Record<ExportFormat, string> = {
   csv: 'text/csv',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   parquet: 'application/vnd.apache.parquet',
+};
+
+const EXPORT_LABEL: Record<ExportFormat, string> = {
+  csv: 'CSV',
+  xlsx: 'XLSX',
+  parquet: 'Parquet',
 };
 
 function SheetView() {
@@ -96,8 +105,13 @@ function SheetView() {
   >(null);
   const [aiJob, setAiJob] = useState<{
     column: string;
+    model: string;
     progress: GenerateProgress | null;
   } | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideChecked, setGuideChecked] = useState(false);
   const aiStopRef = useRef(false);
   const aiAbortRef = useRef<AbortController | null>(null);
   const autoResumedRef = useRef(false);
@@ -132,12 +146,40 @@ function SheetView() {
     refresh();
   }, [refresh]);
 
+  // First visit to any sheet: show the quick walkthrough once. A deep-linked
+  // starter dialog waits until the guide is dismissed so the two never stack.
+  useEffect(() => {
+    if (guideChecked || !meta || !columns) return;
+    setGuideChecked(true);
+    if (!hasSeenGuide()) setGuideOpen(true);
+  }, [guideChecked, meta, columns]);
+
+  // Close the overflow menu on outside click or Escape.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
   // Open the AI column dialog for a deep link once the sheet's columns are
   // known (the starter needs the review column), then strip the one-shot
   // params so closing the dialog or reloading doesn't reopen it.
   const autoDialogRef = useRef(false);
   useEffect(() => {
     if (autoDialogRef.current || !sheetId || !columns || columns.length === 0) return;
+    if (!guideChecked || guideOpen) return;
     if (requestedStarter === null && !requestedAi) return;
     autoDialogRef.current = true;
     const draft = requestedAi ? takeDialogDraft() : null;
@@ -168,7 +210,7 @@ function SheetView() {
     clean.searchParams.delete('starter');
     clean.searchParams.delete('ai');
     window.history.replaceState(window.history.state, '', clean);
-  }, [sheetId, columns, requestedStarter, requestedAi]);
+  }, [sheetId, columns, requestedStarter, requestedAi, guideChecked, guideOpen]);
 
   // Name the tab after the open sheet so several sheets are distinguishable.
   useEffect(() => {
@@ -212,7 +254,12 @@ function SheetView() {
   ) => {
     if (!sheetId) return;
     const apiKey = getStoredKey();
-    if (!apiKey && !isLocalModel(config.model) && !isEndpointModel(config.model)) {
+    if (
+      !apiKey &&
+      !isLocalModel(config.model) &&
+      !isEndpointModel(config.model) &&
+      !isCloudModel(config.model)
+    ) {
       setBanner({ kind: 'error', text: 'Connect OpenRouter before generating.' });
       return;
     }
@@ -222,7 +269,7 @@ function SheetView() {
     lastGeneratedRef.current = 0;
     const abort = new AbortController();
     aiAbortRef.current = abort;
-    setAiJob({ column: config.column, progress: null });
+    setAiJob({ column: config.column, model: config.model, progress: null });
     try {
       if (isNew) {
         // On a factory-fresh blank sheet, a list-style prompt (no {{refs}})
@@ -263,7 +310,7 @@ function SheetView() {
         shouldStop: () => aiStopRef.current,
         signal: abort.signal,
         onProgress: (progress) => {
-          setAiJob({ column: config.column, progress });
+          setAiJob({ column: config.column, model: config.model, progress });
           // New cells just landed in DuckDB; repaint them.
           if (progress.generated !== lastGeneratedRef.current) {
             lastGeneratedRef.current = progress.generated;
@@ -320,9 +367,9 @@ function SheetView() {
       getJobs,
       getColumnMeta,
       setJobStatus,
-      // Endpoint models are keyless and unmetered too — for resume policy
-      // they behave exactly like on-device models.
-      isLocalModel: (m) => isLocalModel(m) || isEndpointModel(m),
+      // Endpoint, cloud-endpoint, and on-device models are keyless with
+      // respect to OpenRouter — for resume policy they behave like local ones.
+      isLocalModel: (m) => isLocalModel(m) || isEndpointModel(m) || isCloudModel(m),
       hasKey: () => getStoredKey() !== null,
       budgetRemaining: () => remaining(getBudget()),
       shouldStop: () => aiStopRef.current, // the user stopped a resumed run
@@ -393,79 +440,139 @@ function SheetView() {
           during momentum scrolling. Keep all chrome in a higher stacking
           layer (z-10) and clip the grid subtree (z-0 + overflow-hidden) so
           cells can never paint over the header or banners. */}
-      <header className="relative z-10 flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline bg-canvas px-4 py-2">
-        <Link href="/" className="text-sm font-medium text-muted active:text-ink">
-          ← Sheets
+      <header className="relative z-10 flex min-h-12 items-center gap-2 border-b border-hairline bg-canvas px-3 py-2 sm:gap-3 sm:px-4">
+        <Link
+          href="/"
+          aria-label="Back to your sheets"
+          className="shrink-0 text-sm font-medium text-muted active:text-ink"
+        >
+          ←<span className="ml-1 hidden sm:inline">Sheets</span>
         </Link>
         <button
-          className="max-w-xs truncate text-base font-medium text-ink"
+          className="min-w-0 flex-1 truncate text-left text-sm font-medium text-ink sm:text-base"
           title="Rename sheet"
           onClick={() => setDialog({ kind: 'rename-sheet' })}
         >
           {meta.name}
         </button>
-        <span className="text-sm font-medium tracking-[0.16px] text-muted">
+        <span className="shrink-0 text-xs font-medium tracking-[0.16px] text-muted sm:text-sm">
           {formatCount(totalRows)} rows
         </span>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        <button
+          className="btn-primary shrink-0 px-3 py-1.5 text-sm"
+          disabled={busy !== null || aiJob !== null}
+          onClick={() => setDialog({ kind: 'ai-column' })}
+        >
+          + AI column
+        </button>
+        <div className="relative shrink-0" ref={menuRef}>
           <button
-            className="btn-inline"
-            disabled={busy !== null || aiJob !== null}
-            onClick={() => setDialog({ kind: 'ai-column' })}
+            type="button"
+            aria-label="More actions"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-controls="sheet-actions-menu"
+            className="btn-inline px-2.5 py-1.5 text-base leading-none"
+            onClick={() => setMenuOpen((open) => !open)}
           >
-            ✨ AI column
+            ⋯
           </button>
-          <button
-            className="btn-inline"
-            disabled={busy !== null}
-            onClick={() =>
-              run('add-column', async () => {
-                const name = await addColumn(sheetId);
-                setRevealColumn({ name });
-              })
-            }
-          >
-            + Column
-          </button>
-          <button
-            className="btn-inline"
-            disabled={busy !== null}
-            onClick={() => run('add-rows', () => appendRows(sheetId, 100))}
-          >
-            + 100 rows
-          </button>
-          {/* The divider is the first thing to wrap onto its own line on a
-              phone-width toolbar; hide it there so no orphaned rule appears. */}
-          <span className="mx-1 hidden h-5 w-px bg-hairline sm:block" />
-          {(['csv', 'xlsx', 'parquet'] as const).map((format) => (
-            <button
-              key={format}
-              className="btn-inline uppercase"
-              disabled={busy !== null}
-              onClick={() => handleExport(format)}
+          {menuOpen && (
+            <div
+              id="sheet-actions-menu"
+              role="menu"
+              aria-label="Sheet actions"
+              className="absolute right-0 z-30 mt-1 w-56 border border-hairline bg-canvas p-1 shadow-lg"
             >
-              {busy === `export-${format}` ? '…' : format}
-            </button>
-          ))}
+              <button
+                type="button"
+                role="menuitem"
+                className="block w-full px-2.5 py-2 text-left text-sm text-ink hover:bg-surface-soft disabled:text-border-strong"
+                disabled={busy !== null}
+                onClick={() => {
+                  setMenuOpen(false);
+                  void run('add-column', async () => {
+                    const name = await addColumn(sheetId);
+                    setRevealColumn({ name });
+                  });
+                }}
+              >
+                + Add column
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="block w-full px-2.5 py-2 text-left text-sm text-ink hover:bg-surface-soft disabled:text-border-strong"
+                disabled={busy !== null}
+                onClick={() => {
+                  setMenuOpen(false);
+                  void run('add-rows', () => appendRows(sheetId, 100));
+                }}
+              >
+                + Add 100 rows
+              </button>
+              <div className="my-1 border-t border-hairline" />
+              {(['csv', 'xlsx', 'parquet'] as const).map((format) => (
+                <button
+                  key={format}
+                  type="button"
+                  role="menuitem"
+                  className="block w-full px-2.5 py-2 text-left text-sm text-ink hover:bg-surface-soft disabled:text-border-strong"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void handleExport(format);
+                  }}
+                >
+                  Export {EXPORT_LABEL[format]}
+                </button>
+              ))}
+              <div className="my-1 border-t border-hairline" />
+              <button
+                type="button"
+                role="menuitem"
+                className="block w-full px-2.5 py-2 text-left text-sm text-ink hover:bg-surface-soft"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setGuideOpen(true);
+                }}
+              >
+                How this works
+              </button>
+            </div>
+          )}
         </div>
       </header>
       {aiJob && (
         <div
           role="status"
           aria-live="polite"
-          className="relative z-10 flex items-center justify-between gap-4 bg-signature-cream px-4 py-2 text-sm text-ink"
+          className="relative z-10 flex items-start justify-between gap-3 bg-signature-cream px-4 py-2 text-sm text-ink"
         >
-          <span>
-            ✨ Generating &quot;{aiJob.column}&quot;
-            {aiJob.progress &&
-              ` — ${aiJob.progress.generated}/${aiJob.progress.target} cells (${aiJob.progress.activity})` +
-                (aiJob.progress.budgetLimit === null || aiJob.progress.budgetUsed === null
-                  ? ' · running on this device'
+          <div className="min-w-0">
+            <p className="font-medium">
+              ✨ Generating &quot;{aiJob.column}&quot;
+              {aiJob.progress &&
+                ` — ${aiJob.progress.generated}/${aiJob.progress.target} cells`}
+            </p>
+            {aiJob.progress && (
+              <p className="mt-0.5 break-words text-xs text-body sm:text-sm">
+                {aiJob.progress.activity}
+                {aiJob.progress.budgetLimit === null || aiJob.progress.budgetUsed === null
+                  ? isLocalModel(aiJob.model)
+                    ? ' · running on this device'
+                    : isEndpointModel(aiJob.model)
+                      ? ' · running on your local server'
+                      : isCloudModel(aiJob.model)
+                        ? ' · running via your cloud endpoint'
+                        : ''
                   : ` · ${Math.max(
                       0,
                       aiJob.progress.budgetLimit - aiJob.progress.budgetUsed,
-                    )} of ${aiJob.progress.budgetLimit} free requests left today`)}
-          </span>
+                    )} of ${aiJob.progress.budgetLimit} free requests left today`}
+              </p>
+            )}
+          </div>
           <button
             className="shrink-0 font-medium underline"
             onClick={() => {
@@ -480,15 +587,15 @@ function SheetView() {
         </div>
       )}
       {banner && (
-        <p
+        <div
           role={banner.kind === 'error' ? 'alert' : 'status'}
-          className={`relative z-10 flex items-center justify-between gap-4 px-4 py-2 text-sm ${
+          className={`relative z-10 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 px-4 py-2 text-sm ${
             banner.kind === 'error'
               ? 'bg-signature-cream font-medium text-signature-coral'
               : 'bg-signature-mint text-signature-forest'
           }`}
         >
-          <span>{banner.text}</span>
+          <span className="min-w-0 flex-1 basis-52">{banner.text}</span>
           <span className="flex shrink-0 items-center gap-3">
             {banner.retry && (
               <button
@@ -506,7 +613,7 @@ function SheetView() {
               Dismiss
             </button>
           </span>
-        </p>
+        </div>
       )}
       <div className="relative z-0 min-h-0 flex-1 overflow-hidden">
         <SheetGrid
@@ -615,6 +722,7 @@ function SheetView() {
           onCancel={() => setDialog(null)}
         />
       )}
+      {guideOpen && <GuidedTour onClose={() => setGuideOpen(false)} />}
     </div>
   );
 }

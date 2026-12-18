@@ -2,17 +2,19 @@
 
 A free, open-source, local-first AI spreadsheet: import a dataset, describe a
 new column in natural language, and generate its cells — through OpenRouter's
-free models, or a small model running entirely on your own device.
+free models, a small model running entirely on your own device, or a
+bring-your-own endpoint (local server or free Google Gemini / Groq key).
 
 Brain Cells is a static web page with no backend, no accounts, and no
 server-side state. Your sheets live in your browser's own storage (DuckDB-WASM
 persisted to the Origin Private File System in Chromium/Firefox, and to a
 versioned IndexedDB snapshot on WebKit browsers such as Safari on iPhone,
 where OPFS isn't reliable). Imports and
-exports are parsed and generated client-side. Sheet data only ever goes to OpenRouter —
-if and when you choose to connect it — and in the zero-key on-device mode it
-goes nowhere at all. Nothing you put in a sheet is ever sent to, or stored
-by, anything we operate, because there is nothing we operate.
+exports are parsed and generated client-side. Sheet data only ever goes to the
+model provider you explicitly choose — OpenRouter, a local server, or a cloud
+endpoint key you added yourself — and in the zero-key on-device mode it goes
+nowhere at all. Nothing you put in a sheet is ever sent to, or stored by,
+anything we operate, because there is nothing we operate.
 
 ![Brain Cells sheet view: a 100,000-row customer-feedback table in an editable data grid, with an AI column button, column tools, and CSV/XLSX/Parquet export buttons in the toolbar](docs/screenshots/sheet-grid.png)
 
@@ -21,28 +23,38 @@ by, anything we operate, because there is nothing we operate.
 Everything below is covered by an end-to-end browser test suite that runs on
 every PR:
 
-- **AI columns**: add a column, describe it in natural language - reference
-  other columns as `{{column}}` (e.g. *"Classify the sentiment of
-  {{comment}} as positive, negative, or mixed"*) - or start from a one-click
-  Classify / Summarize / Extract / Translate template, pick a model (OpenRouter
-  `:free` or on-device), and generate. The scheduler is budget-aware for the free
-  tier: it packs multiple rows into each request, throttles under the
-  requests-per-minute cap, backs off on 429s, shows how many of today's free
-  requests remain, and stops cleanly when they run out. Results are written
-  as they arrive, and every run is a persistent job stored next to the data:
-  close the tab mid-run or run out of budget, and generation resumes on its
-  own the next time you open the sheet — no button to press.
-- **First-run example**: *Try an example* on the home page creates a small
-  sheet of customer reviews and opens the AI column dialog with the Classify
-  starter pre-filled, so a first visit fills a real column in one click. In
-  browsers without WebGPU (no on-device model), the dialog connects OpenRouter
-  in place and returns to the same prompt.
+- **AI columns**: the sheet header keeps one primary **+ AI column** action
+  (columns, rows, and CSV/XLSX/Parquet exports live in the **⋯** menu). The
+  dialog starts with **Step 1 · Choose where AI runs** — on-device, OpenRouter,
+  or your own endpoint — then lets you describe the column in natural
+  language. Reference other columns as `{{column}}` (e.g. *"Classify the
+  sentiment of {{comment}} as positive, negative, or mixed"*) to generate from
+  the meaning of each row's cells, or use a **No reference — standalone** idea
+  to generate a small column (test data, names, city lists) from the model's
+  own knowledge. Starters, Summarize/Extract/Translate, source-column
+  switching, and reference chips are one click away. The scheduler is
+  budget-aware for the free tier: it packs multiple rows into each request,
+  throttles under the requests-per-minute cap, backs off on 429s, shows how
+  many of today's free requests remain, and stops cleanly when they run out.
+  Results are written as they arrive, and every run is a persistent job stored
+  next to the data: close the tab mid-run or run out of budget, and generation
+  resumes on its own the next time you open the sheet — no button to press.
+- **Guided first run and example**: a first visit to any sheet shows a quick
+  4-step walkthrough explaining how AI columns read referenced cells, how
+  standalone columns work with no reference, and that choosing a model is step
+  one. *Try an example* on the home page then creates a small sheet of
+  customer reviews and opens the AI column dialog with the Classify starter
+  pre-filled, so a first visit fills a real column in one click. In browsers
+  without WebGPU (no on-device model), the dialog connects OpenRouter in place
+  and returns to the same prompt. Replay the walkthrough any time from **⋯ →
+  How this works**.
 - **On-device models (zero-key)**: on a WebGPU-capable browser, the model
-  picker also offers models that run entirely on your machine via
+  picker offers models that run entirely on your machine via
   [WebLLM](https://github.com/mlc-ai/web-llm) — Qwen 2.5 0.5B, Qwen 2.5 1.5B,
   SmolLM2 1.7B — with no OpenRouter account, no request budget, and no sheet
-  data leaving the device. The weights download once (0.3-1.1 GB, from
-  Hugging Face's CDN) and are cached by the browser. Verified in a real
+  data leaving the device. The first use downloads the model once (0.3-1.1 GB,
+  from Hugging Face's CDN) into the browser's temporary cache; later runs reuse
+  it. Verified in a real
   browser: Qwen 0.5B and Qwen 1.5B fill a 20-row list prompt in one pass and
   classify sentiment accurately; SmolLM2 1.7B classifies sentiment accurately
   and fills the 20-city list across up to a few one-click Generate again
@@ -51,17 +63,26 @@ every PR:
   automatically get a 32-bit compatibility model instead of failing on a
   shader compile.
 - **Local server models (zero-key)**: run an OpenAI-compatible server on
-  your machine — llama.cpp's `llama-server`, LM Studio, or Ollama — configure
-  its URL (and optional API key) in the AI column dialog under *Local server*,
-  and the model picker lists whatever it has loaded. It defaults to
-  `http://localhost:8080/v1`; Ollama typically lives at
-  `http://localhost:11434/v1`. This unlocks models the browser runtime can't
+  your machine — llama.cpp's `llama-server`, LM Studio, or Ollama — and open
+  **Your endpoint → Local server** in the AI column dialog. The URL defaults to
+  `http://localhost:8080/v1`; presets fill Ollama
+  (`http://localhost:11434/v1`) or LM Studio (`http://localhost:1234/v1`), and
+  the model picker lists whatever the server has loaded. Only localhost /
+  127.0.0.1 is allowed. This unlocks models the browser runtime can't
   execute, like the 1-bit/ternary
   [Bonsai](https://github.com/PrismML-Eng/Bonsai-demo) family
   (`llama-server -hf prism-ml/Bonsai-4B-gguf:Q1_0`), which fits 27B-class
   models into laptop memory. Free, unmetered, fully local. (The 1-bit `Q1_0`
   quants run on stock llama.cpp; the ternary `Q2_0` g128 files need
   [PrismML's fork](https://github.com/PrismML-Eng/Bonsai-demo).)
+- **Bring your own free cloud endpoint**: on phones or devices without
+  WebGPU, paste your own free **Google Gemini** (Google AI Studio) or **Groq**
+  API key under **Your endpoint**. Both are OpenAI-compatible and allow direct
+  browser calls, so the app stays backend-free; the key is stored only in this
+  browser's localStorage, and referenced cell values go straight to that
+  provider. The CSP allowlists those two hosts. NVIDIA NIM is not included
+  because its API does not send CORS headers, so a browser-only static app
+  cannot call it directly.
 - **Validate to teach**: right-click a generated cell to mark it as correct
   (or just fix it by hand — an edit in an AI column counts as validation).
   Validated cells are tinted green, are never regenerated, and ride along as
@@ -106,9 +127,10 @@ every PR:
 
 Brain Cells is still early:
 
-- **On-device without WebGPU**: the zero-key mode needs a WebGPU browser;
-  there's no transformers.js CPU fallback yet for machines without one (WebGPU
-  without `shader-f16` does get the 32-bit compatibility model).
+- **On-device without WebGPU**: the zero-key on-device mode needs a WebGPU
+  browser; devices without it use OpenRouter's free tier or their own free
+  Gemini/Groq endpoint. WebGPU without `shader-f16` does get the 32-bit
+  compatibility model. There is no transformers.js CPU fallback yet.
 - **Cross-device sync**: jobs and validations resume on the same browser, or
   on another machine via a backup zip — there's no live sync.
 
@@ -132,9 +154,9 @@ design), Cloudflare Pages, GitHub Pages, or a plain file server. There is
 nothing else to configure — no database, no secrets.
 
 On first visit you get a blank slate: click **Try an example** to start from a
-small reviews sheet with the AI column dialog pre-filled, import a file, or
-create a blank sheet — and everything persists in that browser until you delete
-it.
+small reviews sheet with a quick guided walkthrough and the AI column dialog
+pre-filled, import a file, or create a blank sheet — and everything persists in
+that browser until you delete it.
 
 ![Brain Cells home screen on first visit: a headline, a blank sheet list, and a drag-and-drop import area for CSV, TSV, XLSX, and Parquet files](docs/screenshots/home-empty.png)
 
@@ -150,8 +172,8 @@ Firefox persist sheets in OPFS; WebKit browsers (Safari and every browser on
 iOS) automatically use the IndexedDB snapshot backend because OPFS is not
 reliable there.
 WebAssembly is required for DuckDB. On-device models additionally need WebGPU
-(Chrome and Edge today; the OpenRouter path works everywhere, including from
-the AI column dialog). The DuckDB-WASM
+(Chrome and Edge today; OpenRouter, a local server, or a free Gemini/Groq cloud
+endpoint work on any device, including from the AI column dialog). The DuckDB-WASM
 runtime is served from the app's own origin (staged from the pinned npm
 package at build time — no runtime CDN); DuckDB's Parquet extension loads
 from extensions.duckdb.org, and on-device model assets from Hugging Face's
@@ -179,8 +201,8 @@ The builds are **unsigned**, so the OS shows a one-time warning on first launch:
   **Run anyway**.
 - **Linux**: `chmod +x 'Brain Cells-*.AppImage'` then run it.
 
-On-device models still require a WebGPU-capable machine; the OpenRouter path
-works regardless.
+On-device models still require a WebGPU-capable machine; the OpenRouter,
+local-server, and free Gemini/Groq cloud endpoint paths work regardless.
 
 ## Development
 
@@ -205,7 +227,8 @@ directory and drives headless Chromium through the real flows: DuckDB boot, a
 100,000-row CSV import, cell edits, OPFS persistence across a reload,
 CSV/XLSX/Parquet export, backup download/replace/delete-and-restore, the
 OpenRouter PKCE round-trip, AI column generation with batched completions —
-with openrouter.ai mocked at the network layer — validate-to-teach, job
+with openrouter.ai, Gemini, Groq, and the local server mocked at the network
+layer — the guided walkthrough, quick-generate dialog, validate-to-teach, job
 auto-resume after an interrupted run, and the zero-key on-device path
 (through a stubbed WebLLM engine, injected via the
 `BRAINCELLS_LOCAL_ENGINE_FACTORY` global). After the first run (which caches
@@ -235,9 +258,11 @@ Browser (all state lives here)
 │   models, weights cached by the browser after one download
 ├── Local OpenAI-compatible server (src/lib/ai/endpoint.ts) — llama.cpp
 │   / LM Studio / Ollama at localhost:8080, e.g. 1-bit Bonsai GGUFs
-├── localStorage — OpenRouter key, connection state, daily budget
-└── direct HTTPS to openrouter.ai — OAuth PKCE + completions,
-    :free models only (no proxy in between)
+├── Bring-your-own cloud endpoints (src/lib/ai/cloudEndpoint.ts) —
+│   free Google Gemini / Groq API keys, direct from the browser
+├── localStorage — OpenRouter key, cloud keys, connection state, daily budget
+└── direct HTTPS to openrouter.ai (OAuth PKCE + :free completions), plus
+    Gemini/Groq when the user adds a key, or localhost servers — no proxy
 ```
 
 Key decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/):

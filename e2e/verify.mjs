@@ -96,6 +96,22 @@ const fail = (name, err) => {
   console.log('FAIL', name, err);
 };
 
+// Pre-mark the guided walkthrough as seen for most scenarios; the dedicated
+// guide test opens a fresh profile without this so the tour actually appears.
+const skipGuide = () => {
+  try {
+    localStorage.setItem('braincells.guide.v1', 'seen');
+  } catch {}
+};
+
+// Secondary sheet actions live in the overflow menu so the header stays
+// focused on the primary "+ AI column" action.
+const clickExport = async (targetPage, format) => {
+  const label = format === 'parquet' ? 'Parquet' : format.toUpperCase();
+  await targetPage.click('button[aria-label="More actions"]');
+  await targetPage.click(`[role="menuitem"]:has-text("Export ${label}")`);
+};
+
 const browser = await chromium.launch({
   executablePath: process.env.E2E_CHROMIUM || undefined,
 });
@@ -109,6 +125,7 @@ page.on('pageerror', (e) => console.log('  [pageerror]', e.message.slice(0, 200)
 await page.addInitScript(() => {
   globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
 });
+await page.addInitScript(skipGuide);
 
 // Stub the on-device engine through its injection point: no WebGPU or
 // gigabyte weight download in CI, but the full zero-key product flow runs.
@@ -209,10 +226,10 @@ try {
   await page.waitForSelector('canvas', { timeout: 30000 });
   await page.waitForTimeout(1000);
 
-  const dl = async (label) => {
+  const dl = async (format) => {
     const [download] = await Promise.all([
       page.waitForEvent('download', { timeout: 120000 }),
-      page.click(`button:has-text("${label}")`),
+      clickExport(page, format),
     ]);
     return fs.readFileSync(await download.path());
   };
@@ -291,7 +308,7 @@ try {
   for (const fmt of ['parquet', 'xlsx']) {
     const [download] = await Promise.all([
       page.waitForEvent('download', { timeout: 120000 }),
-      page.click(`button:has-text("${fmt}")`),
+      clickExport(page, fmt),
     ]);
     saved[fmt] = path.join(tmp, `roundtrip.${fmt}`);
     await download.saveAs(saved[fmt]);
@@ -350,7 +367,7 @@ try {
   );
   const [pasteDl] = await Promise.all([
     page.waitForEvent('download', { timeout: 60000 }),
-    page.click('button:has-text("csv")'),
+    clickExport(page, 'csv'),
   ]);
   const pasteCsv = fs.readFileSync(await pasteDl.path(), 'utf8');
   for (const line of ['k,v,A', 'a,1,', 'b,x1,y1', ',x2,y2', ',x3,y3']) {
@@ -376,7 +393,7 @@ try {
   await page.waitForTimeout(1200);
   const [delDl] = await Promise.all([
     page.waitForEvent('download', { timeout: 60000 }),
-    page.click('button:has-text("csv")'),
+    clickExport(page, 'csv'),
   ]);
   const delCsv = fs.readFileSync(await delDl.path(), 'utf8');
   if (!delCsv.split('\n').some((l) => l.trimEnd() === ',x1,y1')) {
@@ -565,7 +582,7 @@ try {
 
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 60000 }),
-    page.click('button:has-text("csv")'),
+    clickExport(page, 'csv'),
   ]);
   const aiCsvPath = path.join(tmp, 'ai-column.csv');
   await download.saveAs(aiCsvPath);
@@ -658,7 +675,7 @@ try {
 
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 60000 }),
-    page.click('button:has-text("csv")'),
+    clickExport(page, 'csv'),
   ]);
   const csv = fs.readFileSync(await download.path(), 'utf8');
   if (!csv.includes('MANUAL_TRUTH') || !csv.includes('echo:z')) {
@@ -744,8 +761,9 @@ try {
     'select[aria-label="Model"]',
     'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
   );
-  // Local models default to single-row requests; use a batch to exercise
-  // the batched prompt against the stubbed engine.
+  // Local models default to 20 rows per request; open Advanced to use a
+  // larger batch than the sheet's 3 rows against the stubbed engine.
+  await page.click('summary:has-text("Advanced options")');
   await page.selectOption('label:has-text("Rows per request") select', '20');
   await page.click('button:has-text("Create & generate")');
   await page.waitForSelector('text=AI column "ondevice": 3 cells generated', {
@@ -760,7 +778,7 @@ try {
 
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 60000 }),
-    page.click('button:has-text("csv")'),
+    clickExport(page, 'csv'),
   ]);
   const csv = fs.readFileSync(await download.path(), 'utf8');
   for (const expected of ['local:x', 'local:y', 'local:z']) {
@@ -796,8 +814,9 @@ try {
     'select[aria-label="Model"]',
     'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
   );
-  // Local models now default to 10 rows per request; choose 1 row here so the
-  // gate holds one row at a time and can prove mid-run painting.
+  // Open Advanced and choose 1 row per request so the gate holds one row at a
+  // time and can prove mid-run painting.
+  await page.click('summary:has-text("Advanced options")');
   await page.selectOption('label:has-text("Rows per request") select', '1');
   await page.click('button:has-text("Create & generate")');
   await page.waitForSelector('text=1/3 cells', { timeout: 30000 });
@@ -871,6 +890,7 @@ try {
     'select[aria-label="Model"]',
     'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
   );
+  await page.click('summary:has-text("Advanced options")');
   await page.selectOption('label:has-text("Rows per request") select', '20');
   await page.click('button:has-text("Create & generate")');
   await page.waitForSelector('text=generating rows 1–3 of 3', { timeout: 30000 });
@@ -907,6 +927,7 @@ try {
     hasTouch: true,
     isMobile: true,
   });
+  await phone.addInitScript(skipGuide);
   const p = await phone.newPage();
   await p.addInitScript(() => {
     globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
@@ -947,7 +968,7 @@ try {
   await p.waitForSelector('text=This sheet has no data yet', { timeout: 10000 });
   await p.click('button:has-text("Summarize")');
   await p.waitForSelector('text=Column A is empty on this sheet', { timeout: 10000 });
-  if (!(await p.locator('button.btn-primary').isDisabled())) {
+  if (!(await p.locator('[role="dialog"] button.btn-primary').isDisabled())) {
     throw new Error('empty-column template should not be submittable');
   }
   ok('blank-sheet starters explain referenced empty columns and block a 0-cell run');
@@ -957,7 +978,7 @@ try {
     state: 'detached',
     timeout: 10000,
   });
-  if (await p.locator('button.btn-primary').isDisabled()) {
+  if (await p.locator('[role="dialog"] button.btn-primary').isDisabled()) {
     throw new Error('list prompt on a blank sheet should be submittable');
   }
   await p.selectOption(
@@ -976,7 +997,7 @@ try {
   }
   // The submit button can sit below the fold on a phone viewport; click via
   // the DOM to sidestep Playwright's viewport actionability check.
-  await p.$eval('button.btn-primary', (el) => el.click());
+  await p.$eval('[role="dialog"] button.btn-primary', (el) => el.click());
   await p.waitForSelector('text=AI column "Cities": 20 cells generated', {
     timeout: 60000,
   });
@@ -1001,7 +1022,7 @@ try {
     'select[aria-label="Model"]',
     'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
   );
-  await p.$eval('button.btn-primary', (el) => el.click());
+  await p.$eval('[role="dialog"] button.btn-primary', (el) => el.click());
   await p.waitForSelector('text=AI column "Cities2": 20 cells generated', {
     timeout: 60000,
   });
@@ -1069,7 +1090,8 @@ try {
   await page.click('button:has-text("AI column")');
   await page.fill('input[placeholder="sentiment"]', 'edgecol');
   await page.fill('textarea', 'Echo {{col_a}} via server.');
-  await page.click('summary:has-text("Local server")');
+  await page.click('button:has-text("Your endpoint")');
+  await page.selectOption('select[aria-label="Endpoint provider"]', 'local');
 
   // Remote hosts must be rejected before any request is made (CSP policy).
   await page.fill('input[aria-label="Local server URL"]', 'http://api.example.com/v1');
@@ -1102,7 +1124,7 @@ try {
   }
   const [edgeDl] = await Promise.all([
     page.waitForEvent('download', { timeout: 60000 }),
-    page.click('button:has-text("csv")'),
+    clickExport(page, 'csv'),
   ]);
   const edgeCsv = fs.readFileSync(await edgeDl.path(), 'utf8');
   for (const expected of [
@@ -1126,6 +1148,7 @@ try {
   const compat = await browser.newContext({
     viewport: { width: 1280, height: 850 },
   });
+  await compat.addInitScript(skipGuide);
   const cp = await compat.newPage();
   await cp.addInitScript(() => {
     globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
@@ -1282,6 +1305,7 @@ try {
 // the Classify starter pre-filled, and Create & generate fills all 8 reviews.
 try {
   const exampleCtx = await browser.newContext({ acceptDownloads: true });
+  await exampleCtx.addInitScript(skipGuide);
   const ep = await exampleCtx.newPage();
   try {
     await ep.addInitScript(() => {
@@ -1353,7 +1377,7 @@ try {
     });
     const [download] = await Promise.all([
       ep.waitForEvent('download', { timeout: 60000 }),
-      ep.click('button.uppercase:has-text("csv")'),
+      clickExport(ep, 'csv'),
     ]);
     const csv = fs.readFileSync(await download.path(), 'utf8');
     const csvLines = csv.trim().split(/\r?\n/);
@@ -1382,6 +1406,7 @@ try {
 // dialog and generating the column with the free cloud model.
 try {
   const noGpuCtx = await browser.newContext();
+  await noGpuCtx.addInitScript(skipGuide);
   const np = await noGpuCtx.newPage();
   try {
     await noGpuCtx.route('https://openrouter.ai/**', async (route) => {
@@ -1476,11 +1501,492 @@ try {
   fail('in-dialog OpenRouter connect flow', e.message);
 }
 
+// 15c. First-run guided walkthrough: explains both generation modes and the
+// model step before the pre-filled starter dialog, marks itself seen, and can
+// be replayed from the overflow menu.
+try {
+  const guideCtx = await browser.newContext();
+  const gp = await guideCtx.newPage();
+  try {
+    await gp.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+      globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+        onProgress('preparing on-device model — 100%');
+        return {
+          complete: async ({ prompt }) => {
+            const rowsMatch = prompt.match(/# Rows\n(\[.*\])\s*$/s);
+            if (rowsMatch) {
+              return JSON.stringify(
+                JSON.parse(rowsMatch[1]).map((row) =>
+                  row.review ? 'guide:review' : 'guide:?',
+                ),
+              );
+            }
+            return 'guide:single';
+          },
+        };
+      };
+    });
+    await gp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await gp.waitForSelector('button:has-text("Try an example")', {
+      timeout: 60000,
+    });
+    await gp.click('button:has-text("Try an example")');
+    await gp.waitForSelector('canvas', { timeout: 30000 });
+    await gp.waitForSelector('text=Quick guide · 1 of 4', { timeout: 15000 });
+    const guideText = async () =>
+      (await gp.locator('[role="dialog"]').innerText()).replace(/\s+/g, ' ');
+    let guide = await guideText();
+    if (
+      !guide.includes('AI columns fill one cell per row') ||
+      !guide.includes('positive')
+    ) {
+      throw new Error(`guide step 1 wrong: ${guide.slice(0, 240)}`);
+    }
+    await gp.click('button:has-text("Next")');
+    await gp.waitForSelector('text=Point at cells', { timeout: 5000 });
+    guide = await guideText();
+    if (!guide.includes('{{review}}')) {
+      throw new Error(
+        `guide step 2 missing reference explanation: ${guide.slice(0, 240)}`,
+      );
+    }
+    await gp.click('button:has-text("Next")');
+    await gp.waitForSelector('text=Or generate with no reference at all', {
+      timeout: 5000,
+    });
+    guide = await guideText();
+    if (
+      !guide.includes('Name one large world city.') ||
+      !guide.includes('No {{column}} reference')
+    ) {
+      throw new Error(`guide step 3 missing standalone mode: ${guide.slice(0, 240)}`);
+    }
+    await gp.click('button:has-text("Next")');
+    await gp.waitForSelector('text=Step 1: choose where AI runs', {
+      timeout: 5000,
+    });
+    guide = await guideText();
+    for (const expected of [
+      'temporary',
+      'On this device',
+      'OpenRouter',
+      'Ollama',
+      'Gemini',
+      'Groq',
+    ]) {
+      if (!guide.includes(expected)) {
+        throw new Error(`guide model step missing "${expected}": ${guide.slice(0, 300)}`);
+      }
+    }
+    if ((await gp.locator('[role="dialog"]').count()) !== 1) {
+      throw new Error('guide and starter dialog stacked on first visit');
+    }
+    await gp.click('button:has-text("Got it — show my sheet")');
+    await gp.waitForSelector('text=Ready to try', { timeout: 15000 });
+    if ((await gp.locator('[role="dialog"]').count()) !== 1) {
+      throw new Error('starter dialog missing after closing guide');
+    }
+    const guideSeen = await gp.evaluate(() =>
+      localStorage.getItem('braincells.guide.v1'),
+    );
+    if (guideSeen === null) throw new Error('guide not marked as seen');
+    const guidePrompt = await gp.locator('[role="dialog"] textarea').inputValue();
+    if (!guidePrompt.includes('{{review}}')) {
+      throw new Error(`starter prompt lost after guide: "${guidePrompt}"`);
+    }
+    ok(
+      'first-run guide explains both generation modes and the model step, then opens the starter dialog',
+    );
+
+    await gp.reload({ waitUntil: 'networkidle' });
+    await gp.waitForSelector('canvas', { timeout: 30000 });
+    await gp.waitForTimeout(800);
+    if ((await gp.locator('[role="dialog"]').count()) !== 0) {
+      throw new Error('a dialog reopened after reload once the guide was seen');
+    }
+    await gp.click('button[aria-label="More actions"]');
+    await gp.click('[role="menuitem"]:has-text("How this works")');
+    await gp.waitForSelector('text=Quick guide · 1 of 4', { timeout: 10000 });
+    await gp.click('button:has-text("Skip guide")');
+    await gp.waitForSelector('text=Quick guide · 1 of 4', {
+      state: 'detached',
+      timeout: 5000,
+    });
+    ok('guide stays dismissed across reload and replays from the More menu');
+  } finally {
+    await guideCtx.close();
+  }
+} catch (e) {
+  fail('guided walkthrough', e.message);
+}
+
+// 15d. Cleaner sheet header and quick-generate dialog on a phone-width blank
+// sheet: one primary "+ AI column" action, secondary actions in More, an
+// explicit Step 1 model choice (temporary on-device download explained), and
+// both "from this row" starters and no-reference ideas.
+try {
+  const quickCtx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  await quickCtx.addInitScript(skipGuide);
+  const qp = await quickCtx.newPage();
+  try {
+    await qp.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+      globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+        onProgress('preparing on-device model — 100%');
+        return { complete: async () => 'city' };
+      };
+    });
+    await qp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await qp.waitForSelector('text=No sheets yet', { timeout: 60000 });
+    await qp.click('button:has-text("New blank sheet")');
+    await qp.waitForSelector('canvas', { timeout: 30000 });
+    await qp.waitForTimeout(800);
+
+    const headerText = (await qp.locator('header').innerText()).replace(/\s+/g, ' ');
+    if (!headerText.includes('AI column')) {
+      throw new Error(`primary AI action missing from header: ${headerText}`);
+    }
+    for (const clutter of ['100 rows', 'CSV', 'XLSX', 'PARQUET', '+ Column']) {
+      if (headerText.includes(clutter)) {
+        throw new Error(`header still cluttered with "${clutter}": ${headerText}`);
+      }
+    }
+    await qp.click('button[aria-label="More actions"]');
+    const menuItems = await qp.locator('[role="menuitem"]').allInnerTexts();
+    for (const expected of [
+      'Add column',
+      'Add 100 rows',
+      'Export CSV',
+      'Export XLSX',
+      'Export Parquet',
+      'How this works',
+    ]) {
+      if (!menuItems.some((t) => t.includes(expected))) {
+        throw new Error(`More menu missing "${expected}": ${menuItems.join(', ')}`);
+      }
+    }
+    await qp.keyboard.press('Escape');
+    await qp.waitForSelector('[role="menu"]', { state: 'detached', timeout: 5000 });
+    ok('phone-width sheet header has one primary AI action and a tidy More menu');
+
+    await qp.click('header button:has-text("AI column")');
+    await qp.waitForSelector('text=Step 1 · Choose where AI runs', { timeout: 10000 });
+    const dialogText = (await qp.locator('[role="dialog"]').innerText()).replace(
+      /\s+/g,
+      ' ',
+    );
+    const lowerDialog = dialogText.toLowerCase();
+    for (const expected of [
+      'step 2 · describe the new column',
+      'from cells in each row',
+      'no reference — standalone',
+      'this sheet has no data yet',
+      'temporary cache',
+      'first use',
+    ]) {
+      if (!lowerDialog.includes(expected)) {
+        throw new Error(
+          `quick dialog missing "${expected}": ${dialogText.slice(0, 500)}`,
+        );
+      }
+    }
+    for (const source of ['On this device', 'OpenRouter', 'Your endpoint']) {
+      if (!(await qp.locator('[role="dialog"] button', { hasText: source }).count())) {
+        throw new Error(`model source option "${source}" missing`);
+      }
+    }
+    if (
+      (await qp
+        .locator('[role="dialog"] button:has-text("On this device")')
+        .getAttribute('aria-pressed')) !== 'true'
+    ) {
+      throw new Error('on-device source should be selected by default here');
+    }
+    if (
+      !(await qp.locator('[role="dialog"] optgroup[label*="On this device"]').count())
+    ) {
+      throw new Error('on-device model options missing');
+    }
+
+    // No-reference ideas prefill a standalone prompt and matching column name.
+    await qp.click('[role="dialog"] button:has-text("Dog breeds")');
+    const ideaPrompt = await qp.locator('[role="dialog"] textarea').inputValue();
+    const ideaName = await qp
+      .locator('[role="dialog"] input[placeholder="sentiment"]')
+      .inputValue();
+    if (ideaPrompt !== 'Name one dog breed.' || ideaName !== 'dog_breed') {
+      throw new Error(`no-reference idea prefill wrong: "${ideaName}" / "${ideaPrompt}"`);
+    }
+    if (
+      !(await qp.locator('[role="dialog"]').innerText()).includes('No column reference')
+    ) {
+      throw new Error('standalone prompt hint not shown');
+    }
+    ok(
+      'quick dialog explains the model step and prefills a standalone column without a reference',
+    );
+
+    // Row-based starters reference the source column; switching source rewrites it.
+    await qp.click('[role="dialog"] button:has-text("Summarize")');
+    const starterPrompt = await qp.locator('[role="dialog"] textarea').inputValue();
+    if (!starterPrompt.includes('{{A}}')) {
+      throw new Error(`starter did not reference source column A: "${starterPrompt}"`);
+    }
+    await qp.selectOption('[role="dialog"] select[aria-label="Source column"]', 'B');
+    const switchedPrompt = await qp.locator('[role="dialog"] textarea').inputValue();
+    if (!switchedPrompt.includes('{{B}}') || switchedPrompt.includes('{{A}}')) {
+      throw new Error(`source switch did not rewrite reference: "${switchedPrompt}"`);
+    }
+    ok(
+      'row-based starters read the chosen source column and rewrite references on change',
+    );
+  } finally {
+    await quickCtx.close();
+  }
+} catch (e) {
+  fail('sheet header and quick generate', e.message);
+}
+
+// 15e. Bring-your-own free cloud endpoints (Google Gemini and Groq): stored
+// locally, CORS/CSP-accessible from the static export, model lists filtered,
+// and generation fills cells without any on-device model or OpenRouter key.
+try {
+  const cloudCtx = await browser.newContext({ acceptDownloads: true });
+  await cloudCtx.addInitScript(skipGuide);
+  const cp = await cloudCtx.newPage();
+  try {
+    let geminiAuth = null;
+    let geminiModel = null;
+    let geminiChats = 0;
+    let groqAuth = null;
+    let groqModel = null;
+    let groqChats = 0;
+    const corsHeaders = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    };
+    const rowsContent = (userMsg, prefix) => {
+      const rowsMatch = userMsg.match(/# Rows\n(\[.*\])\s*$/s);
+      if (!rowsMatch) return `${prefix}:single`;
+      return JSON.stringify(
+        JSON.parse(rowsMatch[1]).map((row) =>
+          row.review ? `${prefix}:${row.review}` : `${prefix}:?`,
+        ),
+      );
+    };
+    await cloudCtx.route(
+      'https://generativelanguage.googleapis.com/**',
+      async (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (req.method() === 'OPTIONS') {
+          return route.fulfill({ status: 204, headers: corsHeaders });
+        }
+        if (url.pathname.endsWith('/models')) {
+          if (req.headers().authorization !== 'Bearer e2e-gemini-key') {
+            return route.fulfill({
+              status: 400,
+              headers: corsHeaders,
+              contentType: 'application/json',
+              body: JSON.stringify({ error: { message: 'Please pass a valid API key' } }),
+            });
+          }
+          return route.fulfill({
+            status: 200,
+            headers: corsHeaders,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              data: [
+                { id: 'models/text-embedding-004' },
+                { id: 'models/gemini-2.5-pro' },
+                { id: 'models/gemini-2.5-flash' },
+              ],
+            }),
+          });
+        }
+        if (url.pathname.endsWith('/chat/completions')) {
+          geminiChats++;
+          geminiAuth = req.headers().authorization ?? null;
+          const body = req.postDataJSON();
+          geminiModel = body.model;
+          const userMsg =
+            [...(body.messages ?? [])].reverse().find((m) => m.role === 'user')
+              ?.content ?? '';
+          return route.fulfill({
+            status: 200,
+            headers: corsHeaders,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              choices: [{ message: { content: rowsContent(userMsg, 'gem') } }],
+            }),
+          });
+        }
+        return route.fulfill({ status: 404, headers: corsHeaders, body: 'unmocked' });
+      },
+    );
+    await cloudCtx.route('https://api.groq.com/**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (req.method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: corsHeaders });
+      }
+      if (url.pathname.endsWith('/models')) {
+        if (req.headers().authorization !== 'Bearer e2e-groq-key') {
+          return route.fulfill({
+            status: 401,
+            headers: corsHeaders,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: { message: 'Invalid API Key' } }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            data: [
+              { id: 'whisper-large-v3' },
+              { id: 'llama-3.1-8b-instant' },
+              { id: 'llama-3.3-70b-versatile' },
+            ],
+          }),
+        });
+      }
+      if (url.pathname.endsWith('/chat/completions')) {
+        groqChats++;
+        groqAuth = req.headers().authorization ?? null;
+        const body = req.postDataJSON();
+        groqModel = body.model;
+        const userMsg =
+          [...(body.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ??
+          '';
+        return route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            choices: [{ message: { content: rowsContent(userMsg, 'groq') } }],
+          }),
+        });
+      }
+      return route.fulfill({ status: 404, headers: corsHeaders, body: 'unmocked' });
+    });
+    await cp.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+    });
+    await cp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await cp.waitForSelector('button:has-text("Try an example")', {
+      timeout: 60000,
+    });
+    await cp.click('button:has-text("Try an example")');
+    await cp.waitForSelector('canvas', { timeout: 30000 });
+    await cp.waitForSelector('text=Ready to try', { timeout: 15000 });
+
+    // Google Gemini — free API key.
+    await cp.click('[role="dialog"] button:has-text("Your endpoint")');
+    await cp.selectOption(
+      '[role="dialog"] select[aria-label="Endpoint provider"]',
+      'gemini',
+    );
+    const keyLink = await cp
+      .locator('[role="dialog"] a:has-text("Google AI Studio")')
+      .getAttribute('href');
+    if (keyLink !== 'https://aistudio.google.com/apikey') {
+      throw new Error(`Gemini key link wrong: ${keyLink}`);
+    }
+    await cp.fill(
+      '[role="dialog"] input[aria-label="Google Gemini API key"]',
+      'e2e-gemini-key',
+    );
+    await cp.click('[role="dialog"] button:has-text("Save key & load models")');
+    await cp.waitForSelector('text=Connected — found 2 models', { timeout: 10000 });
+    const gemModel = await cp
+      .locator('[role="dialog"] select[aria-label="Model"]')
+      .inputValue();
+    if (gemModel !== 'gemini/gemini-2.5-flash') {
+      throw new Error(`Gemini default model wrong: ${gemModel}`);
+    }
+    const storedGemKey = await cp.evaluate(() =>
+      localStorage.getItem('braincells.ai.cloud.gemini.key'),
+    );
+    if (storedGemKey !== 'e2e-gemini-key') {
+      throw new Error('Gemini key was not stored in this browser only');
+    }
+    await cp.click('[role="dialog"] button:has-text("Create & generate")');
+    await cp.waitForSelector('text=AI column "sentiment": 8 cells generated', {
+      timeout: 60000,
+    });
+    if (geminiAuth !== 'Bearer e2e-gemini-key' || geminiChats < 1) {
+      throw new Error(
+        `Gemini completion auth/request wrong (${geminiAuth}, ${geminiChats})`,
+      );
+    }
+    if (geminiModel !== 'gemini-2.5-flash') {
+      throw new Error(`Gemini request model wrong: ${geminiModel}`);
+    }
+    const [gemDl] = await Promise.all([
+      cp.waitForEvent('download', { timeout: 30000 }),
+      clickExport(cp, 'csv'),
+    ]);
+    const gemCsv = fs.readFileSync(await gemDl.path(), 'utf8');
+    if ((gemCsv.match(/gem:/g) ?? []).length !== 8) {
+      throw new Error(`Gemini CSV missing generated cells:\n${gemCsv.slice(0, 300)}`);
+    }
+    ok(
+      'free Gemini endpoint: key stored locally, non-chat models filtered, 8 cells generated',
+    );
+
+    // Groq — free API key.
+    await cp.click('header button:has-text("AI column")');
+    await cp.waitForSelector('text=Step 1 · Choose where AI runs', { timeout: 10000 });
+    await cp.click('[role="dialog"] button:has-text("Your endpoint")');
+    await cp.selectOption(
+      '[role="dialog"] select[aria-label="Endpoint provider"]',
+      'groq',
+    );
+    await cp.fill('[role="dialog"] input[aria-label="Groq API key"]', 'e2e-groq-key');
+    await cp.click('[role="dialog"] button:has-text("Save key & load models")');
+    await cp.waitForSelector('text=Connected — found 2 models', { timeout: 10000 });
+    const groqSelected = await cp
+      .locator('[role="dialog"] select[aria-label="Model"]')
+      .inputValue();
+    if (groqSelected !== 'groq/llama-3.3-70b-versatile') {
+      throw new Error(`Groq default model wrong: ${groqSelected}`);
+    }
+    await cp.fill('[role="dialog"] input[placeholder="sentiment"]', 'groq_col');
+    await cp.fill('[role="dialog"] textarea', 'Echo {{review}} with Groq.');
+    await cp.click('[role="dialog"] button:has-text("Create & generate")');
+    await cp.waitForSelector('text=AI column "groq_col": 8 cells generated', {
+      timeout: 60000,
+    });
+    if (groqAuth !== 'Bearer e2e-groq-key' || groqChats < 1) {
+      throw new Error(`Groq completion auth/request wrong (${groqAuth}, ${groqChats})`);
+    }
+    if (groqModel !== 'llama-3.3-70b-versatile') {
+      throw new Error(`Groq request model wrong: ${groqModel}`);
+    }
+    ok(
+      'free Groq endpoint: key stored locally, bearer auth and generation work end to end',
+    );
+  } finally {
+    await cloudCtx.close();
+  }
+} catch (e) {
+  fail('bring-your-own cloud endpoints', e.message);
+}
+
 // 16. Compatibility storage (browsers without OPFS): simulate OPFS failure
 // in Chromium and prove sheets, generated cells, and AI column metadata are
 // restored from the IndexedDB snapshot across reload — no "Sheet not found".
 try {
   const fallbackCtx = await browser.newContext({ acceptDownloads: true });
+  await fallbackCtx.addInitScript(skipGuide);
   const fp = await fallbackCtx.newPage();
   try {
     await fp.addInitScript(() => {
@@ -1533,7 +2039,7 @@ try {
     }
     const [dl] = await Promise.all([
       fp.waitForEvent('download', { timeout: 30000 }),
-      fp.click('button.uppercase:has-text("csv")'),
+      clickExport(fp, 'csv'),
     ]);
     const csv = fs.readFileSync(await dl.path(), 'utf8');
     const lines = csv.trim().split(/\r?\n/);
@@ -1564,6 +2070,7 @@ let webkitBrowser = null;
 try {
   webkitBrowser = await webkit.launch();
   const wctx = await webkitBrowser.newContext({ acceptDownloads: true });
+  await wctx.addInitScript(skipGuide);
   const wp = await wctx.newPage();
   try {
     await wp.addInitScript(() => {
@@ -1593,7 +2100,7 @@ try {
     await wp.waitForSelector('canvas', { timeout: 30000 });
     const [dl] = await Promise.all([
       wp.waitForEvent('download', { timeout: 30000 }),
-      wp.click('button.uppercase:has-text("csv")'),
+      clickExport(wp, 'csv'),
     ]);
     const csv = fs.readFileSync(await dl.path(), 'utf8');
     const lines = csv.trim().split(/\r?\n/);
@@ -1608,6 +2115,7 @@ try {
     // writer lock. On the IndexedDB path, a new WebKit tab must not be locked
     // out into an empty in-memory database - it should still save and restore.
     const lockCtx = await webkitBrowser.newContext();
+    await lockCtx.addInitScript(skipGuide);
     try {
       const lockPage = await lockCtx.newPage();
       await lockPage.goto(`${BASE}/`, { waitUntil: 'networkidle' });

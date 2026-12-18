@@ -111,6 +111,7 @@ try {
     // other catalog models before.
     try {
       localStorage.removeItem('braincells.ai.lastModel');
+      localStorage.setItem('braincells.guide.v1', 'seen');
     } catch {}
   });
 
@@ -134,11 +135,18 @@ try {
         last = status;
       }
       if (new RegExp(`AI column "${column}":`).test(text)) {
-        const banner = await page
-          .locator('p[role="alert"], p[role="status"]')
-          .last()
-          .innerText()
-          .catch(() => '');
+        // Target the result banner by its text: Next's route announcer also
+        // exposes an empty role=alert at the end of the document.
+        const banner = await page.evaluate((col) => {
+          const needle = `AI column "${col}":`;
+          const els = [...document.querySelectorAll('[role="alert"], [role="status"]')];
+          return (
+            els
+              .map((el) => el.textContent ?? '')
+              .reverse()
+              .find((t) => t.includes(needle)) ?? ''
+          );
+        }, column);
         return banner;
       }
     }
@@ -148,7 +156,10 @@ try {
   async function exportCsv(name) {
     const [download] = await Promise.all([
       page.waitForEvent('download', { timeout: 60000 }),
-      page.click('button.uppercase:has-text("csv")'),
+      (async () => {
+        await page.click('button[aria-label="More actions"]');
+        await page.click('[role="menuitem"]:has-text("Export CSV")');
+      })(),
     ]);
     const csvPath = path.join(TMP, `${name}.csv`);
     await download.saveAs(csvPath);

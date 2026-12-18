@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenRouterRequestError, runCompletion } from '../openrouter/client';
+import { CloudRequestError, completeViaCloud } from './cloudEndpoint';
 import { completeViaEndpoint, EndpointRequestError } from './endpoint';
 import { createProvider } from './provider';
 
@@ -11,13 +12,19 @@ vi.mock('./endpoint', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./endpoint')>();
   return { ...actual, completeViaEndpoint: vi.fn() };
 });
+vi.mock('./cloudEndpoint', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./cloudEndpoint')>();
+  return { ...actual, completeViaCloud: vi.fn() };
+});
 
 const runCompletionMock = vi.mocked(runCompletion);
 const completeViaEndpointMock = vi.mocked(completeViaEndpoint);
+const completeViaCloudMock = vi.mocked(completeViaCloud);
 
 beforeEach(() => {
   runCompletionMock.mockReset();
   completeViaEndpointMock.mockReset();
+  completeViaCloudMock.mockReset();
 });
 
 describe('createProvider', () => {
@@ -100,5 +107,40 @@ describe('createProvider', () => {
       p.complete({ system: 's', prompt: 'p', responseSchema: { type: 'object' } }),
     ).rejects.toThrow('model not loaded');
     expect(completeViaEndpointMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes cloud endpoints through their own provider without needing an OpenRouter key', async () => {
+    completeViaCloudMock.mockResolvedValue('Paris');
+    const p = createProvider('gemini/gemini-2.5-flash', null);
+    expect(p.kind).toBe('endpoint');
+    await p.prepare(() => {});
+    await expect(p.complete({ system: 's', prompt: 'p' })).resolves.toBe('Paris');
+    expect(completeViaCloudMock).toHaveBeenCalledWith(
+      'gemini/gemini-2.5-flash',
+      expect.objectContaining({ system: 's', prompt: 'p' }),
+    );
+  });
+
+  it('retries a cloud schema 4xx without the schema but not auth/rate-limit errors', async () => {
+    completeViaCloudMock.mockImplementation(async (_model, req) => {
+      if (req.responseSchema) throw new CloudRequestError(400, 'no json_schema');
+      return 'bare';
+    });
+    const p = createProvider('groq/llama-3.3-70b-versatile', null);
+    const schema = { type: 'object' };
+    await expect(
+      p.complete({ system: 's', prompt: 'p', responseSchema: schema }),
+    ).resolves.toBe('bare');
+    await p.complete({ system: 's', prompt: 'p', responseSchema: schema });
+    expect(completeViaCloudMock).toHaveBeenCalledTimes(3);
+    expect(completeViaCloudMock.mock.calls[2]?.[1]?.responseSchema).toBeUndefined();
+
+    completeViaCloudMock.mockReset();
+    completeViaCloudMock.mockRejectedValue(new CloudRequestError(401, 'bad key'));
+    const auth = createProvider('groq/llama-3.3-70b-versatile', null);
+    await expect(
+      auth.complete({ system: 's', prompt: 'p', responseSchema: schema }),
+    ).rejects.toThrow('bad key');
+    expect(completeViaCloudMock).toHaveBeenCalledTimes(1);
   });
 });
