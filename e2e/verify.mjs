@@ -1981,6 +1981,122 @@ try {
   fail('bring-your-own cloud endpoints', e.message);
 }
 
+// 15f. Weak on-device model drift: the combined reply shortens one echo,
+// fabricates a row from a dropped sentence, swaps two rows, and skips one.
+// Outputs must still land on the right rows; only the truly unmatched row is
+// requested individually, and the result banner explains that in plain words.
+try {
+  const driftCtx = await browser.newContext({ acceptDownloads: true });
+  await driftCtx.addInitScript(skipGuide);
+  const dp = await driftCtx.newPage();
+  try {
+    await dp.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+      globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+        onProgress('preparing on-device model — 100%');
+        return {
+          complete: async ({ prompt }) => {
+            const rowsMatch = prompt.match(/# Rows\n(\[.*\])\s*$/s);
+            if (!rowsMatch) {
+              // The single-row retry only reaches the skipped fifth review.
+              return prompt.includes('The app keeps crashing')
+                ? 'single:4'
+                : 'single:unexpected';
+            }
+            const rows = JSON.parse(rowsMatch[1]);
+            const items = rows.map((row, i) =>
+              i === 3
+                ? {
+                    // Shortened echo: drops the second sentence.
+                    review: 'Setup took five minutes and it just works.',
+                    output: 'batch:3',
+                  }
+                : { review: row.review, output: `batch:${i}` },
+            );
+            // The model replaces row index 4 with a fabricated row built from
+            // the dropped sentence, and swaps the last two rows' order.
+            items.splice(4, 1, {
+              review: 'Highly recommend.',
+              output: 'HALLUCINATED',
+            });
+            const tail = items[items.length - 1];
+            items[items.length - 1] = items[items.length - 2];
+            items[items.length - 2] = tail;
+            return JSON.stringify({ values: items });
+          },
+        };
+      };
+    });
+    await dp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await dp.waitForSelector('button:has-text("Try an example")', { timeout: 60000 });
+    await dp.click('button:has-text("Try an example")');
+    await dp.waitForSelector('canvas', { timeout: 30000 });
+    await dp.waitForSelector('text=Ready to try', { timeout: 15000 });
+    await dp.click('[role="dialog"] button:has-text("Summarize")');
+    await dp.fill('[role="dialog"] input[placeholder="sentiment"]', 'summary');
+    await dp.click('[role="dialog"] button:has-text("Create & generate")');
+    await dp.waitForSelector('text=AI column "summary": 8 cells generated', {
+      timeout: 60000,
+    });
+    const bannerText = (
+      await dp.locator('[role="status"]', { hasText: 'AI column "summary":' }).innerText()
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    for (const expected of [
+      '8 cells generated',
+      '1 of 8 rows were requested one at a time',
+      "the model's combined reply didn't clearly match them",
+    ]) {
+      if (!bannerText.includes(expected)) {
+        throw new Error(`drift banner missing "${expected}": ${bannerText}`);
+      }
+    }
+    if (/fell back to single rows|couldn't be matched/i.test(bannerText)) {
+      throw new Error(`drift banner still uses technical jargon: ${bannerText}`);
+    }
+    ok('a drifted combined reply uses plain-language progress copy');
+
+    const [driftDl] = await Promise.all([
+      dp.waitForEvent('download', { timeout: 30000 }),
+      clickExport(dp, 'csv'),
+    ]);
+    const driftCsv = fs.readFileSync(await driftDl.path(), 'utf8');
+    if (driftCsv.includes('HALLUCINATED')) {
+      throw new Error(`fabricated row was written into the column:\n${driftCsv}`);
+    }
+    const driftValues = driftCsv
+      .trim()
+      .split(/\r?\n/)
+      .slice(1)
+      .map((line) => line.match(/,(batch:\d+|single:\d+)$/)?.[1] ?? '');
+    const expectedOrder = [
+      'batch:0',
+      'batch:1',
+      'batch:2',
+      'batch:3',
+      'single:4',
+      'batch:5',
+      'batch:6',
+      'batch:7',
+    ];
+    if (JSON.stringify(driftValues) !== JSON.stringify(expectedOrder)) {
+      throw new Error(
+        `drifted batch misaligned outputs: expected ${JSON.stringify(
+          expectedOrder,
+        )}, got ${JSON.stringify(driftValues)}`,
+      );
+    }
+    ok(
+      'drifted echoes matched to the right rows (shortened echo + swapped order), unmatched row filled alone',
+    );
+  } finally {
+    await driftCtx.close();
+  }
+} catch (e) {
+  fail('drifted on-device batch reply', e.message);
+}
+
 // 16. Compatibility storage (browsers without OPFS): simulate OPFS failure
 // in Chromium and prove sheets, generated cells, and AI column metadata are
 // restored from the IndexedDB snapshot across reload — no "Sheet not found".

@@ -478,9 +478,9 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
           if (metered) throw err;
           batchFailed = true;
           notes.push(
-            `Batch of ${batch.length} fell back to single rows — ${
+            `A combined request for ${batch.length} values failed (${
               err instanceof Error ? err.message : String(err)
-            }`,
+            }), so those values were requested one at a time.`,
           );
         }
         if (text === null && !batchFailed) break;
@@ -494,7 +494,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
           await writeResults(batch.slice(0, fresh.length), fresh);
         } else if (!batchFailed) {
           notes.push(
-            `Batch of ${batch.length} fell back to single rows: the response held no usable values.`,
+            `A combined request for ${batch.length} values returned nothing usable, so those values were requested one at a time.`,
           );
         }
         let stopRun = false;
@@ -532,9 +532,9 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
           if (metered) throw err;
           batchFailed = true;
           notes.push(
-            `${batch.length} batched rows fell back to single rows — ${
+            `A combined request for ${batch.length} rows failed (${
               err instanceof Error ? err.message : String(err)
-            }`,
+            }), so those rows were requested one at a time.`,
           );
         }
         if (text === null && !batchFailed) break;
@@ -566,7 +566,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
         if (unmatched.length) {
           if (!batchFailed) {
             notes.push(
-              `${unmatched.length} of ${batch.length} batched rows fell back to single rows — the response couldn't be matched to them.`,
+              `${unmatched.length} of ${batch.length} rows were requested one at a time because the model's combined reply didn't clearly match them.`,
             );
           }
           let stopRun = false;

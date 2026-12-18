@@ -369,14 +369,36 @@ function extractRawArray(text: string): unknown[] | null {
 }
 
 /**
+ * Normalize an echoed input for tolerant matching: NFKC, lowercase, unify
+ * curly quotes, collapse punctuation/whitespace runs. Weak on-device models
+ * copy inputs with changed punctuation; the words still identify the row.
+ * Unicode letters/numbers are kept so non-Latin sheets match too.
+ */
+function normalizeEchoText(value: unknown): string {
+  return String(value ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+/** Minimum shared-prefix length for a fuzzy echo match: shorter echoes could
+ * belong to more than one row. */
+const ECHO_PREFIX_MIN = 16;
+
+/**
  * Parse an echoing batch response into an array aligned to `rows` (null =
  * no trustworthy value for that row). Never throws. Outputs are assigned by
  * matching each element's echoed input values to a row — never by position —
  * so a model that drifts or skips mid-batch produces blanks, not values
- * landing on the wrong rows. A plain string array of the right length is
- * accepted positionally as a last resort (the pre-echo reply shape), unless
- * it mostly parrots the input values back — the signature of a degenerated
- * model echoing the row list.
+ * landing on the wrong rows. A light drift (punctuation changes, a shortened
+ * echo, or a few extra trailing words) is accepted only when exactly one
+ * unfilled row matches. A plain string array of the right length is accepted
+ * positionally as a last resort (the pre-echo reply shape), unless it mostly
+ * parrots the input values back — the signature of a degenerated model
+ * echoing the row list.
  */
 export function parseEchoBatchResponse(
   text: string,
@@ -389,7 +411,7 @@ export function parseEchoBatchResponse(
   // A column literally named "output" would collide with the answer field;
   // leave it out of the echo key (matching degrades gracefully).
   const echoRefs = refs.filter((r) => r !== 'output');
-  const echoKey = (values: Record<string, unknown>): string =>
+  const exactKey = (values: Record<string, unknown>): string =>
     echoRefs
       .map((r) =>
         String(values[r] ?? '')
@@ -397,25 +419,66 @@ export function parseEchoBatchResponse(
           .toLowerCase(),
       )
       .join('\x1f');
+  const fuzzyKey = (values: Record<string, unknown>): string =>
+    echoRefs.map((r) => normalizeEchoText(values[r])).join('\x1f');
   let matched = 0;
   if (echoRefs.length) {
-    // Row indexes still waiting for a value, per input key: duplicate input
-    // values are consumed in order.
+    // Pass 1: exact (trim + case-folded) echoes. Duplicate input values are
+    // consumed in order.
     const waiting = new Map<string, number[]>();
     rows.forEach((row, i) => {
-      const key = echoKey(row);
+      const key = exactKey(row);
       const queue = waiting.get(key);
       if (queue) queue.push(i);
       else waiting.set(key, [i]);
     });
+    const leftovers: { item: Record<string, unknown>; output: string }[] = [];
     for (const item of items) {
       if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
       const el = item as Record<string, unknown>;
       if (typeof el.output !== 'string' || el.output.trim() === '') continue;
-      const rowIndex = waiting.get(echoKey(el))?.shift();
-      if (rowIndex === undefined) continue;
+      const rowIndex = waiting.get(exactKey(el))?.shift();
+      if (rowIndex === undefined) {
+        leftovers.push({ item: el, output: el.output });
+        continue;
+      }
       out[rowIndex] = el.output;
       matched++;
+    }
+    // Pass 2: unique-prefix match for lightly altered echoes. Never guess
+    // between rows: ambiguous or too-short echoes stay unmatched and are
+    // re-asked one row at a time by the scheduler.
+    if (leftovers.length) {
+      const remaining = new Map<number, string>();
+      rows.forEach((row, i) => {
+        if (out[i] === null) remaining.set(i, fuzzyKey(row));
+      });
+      for (const { item, output } of leftovers) {
+        const itemKey = fuzzyKey(item);
+        if (!itemKey) continue;
+        const candidates: number[] = [];
+        for (const [rowIndex, rowKey] of remaining) {
+          if (!rowKey) continue;
+          if (itemKey === rowKey) {
+            candidates.push(rowIndex);
+            continue;
+          }
+          const [shorter, longer] =
+            itemKey.length <= rowKey.length ? [itemKey, rowKey] : [rowKey, itemKey];
+          if (
+            shorter.length >= ECHO_PREFIX_MIN &&
+            shorter.length * 2 >= longer.length &&
+            longer.startsWith(shorter)
+          ) {
+            candidates.push(rowIndex);
+          }
+        }
+        if (candidates.length !== 1) continue;
+        const rowIndex = candidates[0] as number;
+        out[rowIndex] = output;
+        remaining.delete(rowIndex);
+        matched++;
+      }
     }
   }
   if (matched > 0) return out;

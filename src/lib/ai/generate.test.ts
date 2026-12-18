@@ -537,8 +537,39 @@ describe('generateColumn', () => {
     );
     expect(result.reason).toBe('complete');
     expect(result.generated).toBe(3);
-    expect(result.notes.join(' ')).toContain('fell back to single rows');
+    expect(result.notes.join(' ')).toContain('3 of 3 rows were requested one at a time');
+    expect(result.notes.join(' ')).toContain("didn't clearly match them");
     expect(cells).toEqual(['single', 'single', 'single']);
+  });
+
+  it('re-asks only the unmatched rows when a combined reply partially drifts', async () => {
+    inputs = { A: ['row one text here', 'row two text here', 'row three text here'] };
+    const prompts: string[] = [];
+    const result = await generateColumn(
+      options({
+        template: 'Use {{A}}',
+        batchSize: 3,
+        provider: provider(async (req) => {
+          prompts.push(req.prompt);
+          if (prompts.length === 1) {
+            return JSON.stringify({
+              values: [
+                { A: 'row one text here', output: 'one' },
+                { A: 'row three text here', output: 'three' },
+                { A: 'something else entirely', output: 'bogus' },
+              ],
+            });
+          }
+          return 'two';
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(result.generated).toBe(3);
+    expect(cells).toEqual(['one', 'two', 'three']);
+    expect(prompts.length).toBe(2);
+    expect(result.notes.join(' ')).toContain('1 of 3 rows were requested one at a time');
+    expect(result.notes.join(' ')).not.toContain('bogus');
   });
 
   it('falls back to single rows when an unmetered model rejects a batch (context overflow)', async () => {
@@ -558,7 +589,8 @@ describe('generateColumn', () => {
     expect(result.reason).toBe('complete');
     expect(result.generated).toBe(3);
     expect(cells).toEqual(['single', 'single', 'single']);
-    expect(result.notes.join(' ')).toContain('fell back to single rows');
+    expect(result.notes.join(' ')).toContain('A combined request for 3 rows failed');
+    expect(result.notes.join(' ')).toContain('requested one at a time');
     expect(result.notes.join(' ')).toContain('context window exceeded');
   });
 
@@ -578,7 +610,8 @@ describe('generateColumn', () => {
     expect(result.reason).toBe('complete');
     expect(result.generated).toBe(3);
     expect(cells).toEqual(['breed 2', 'breed 3', 'breed 4']);
-    expect(result.notes.join(' ')).toContain('fell back to single rows');
+    expect(result.notes.join(' ')).toContain('A combined request for 3 values failed');
+    expect(result.notes.join(' ')).toContain('requested one at a time');
   });
 
   it('falls back to single rows when a list batch holds no usable values', async () => {
@@ -597,7 +630,8 @@ describe('generateColumn', () => {
     );
     expect(result.reason).toBe('complete');
     expect(result.generated).toBe(3);
-    expect(result.notes.join(' ')).toContain('fell back to single rows');
+    expect(result.notes.join(' ')).toContain('returned nothing usable');
+    expect(result.notes.join(' ')).toContain('requested one at a time');
     expect(cells).toEqual(['breed 2', 'breed 3', 'breed 4']);
   });
 

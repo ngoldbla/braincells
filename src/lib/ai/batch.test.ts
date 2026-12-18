@@ -367,4 +367,77 @@ describe('parseEchoBatchResponse', () => {
       '[{"A":"Rome","output":""},{"A":"Paris"},{"A":"Cairo","output":"Pyramids"}]';
     expect(parseEchoBatchResponse(text, rows, ['A'])).toEqual([null, null, 'Pyramids']);
   });
+
+  it('tolerates punctuation, quote, and spacing drift in echoes', () => {
+    const fancy = [{ A: '“Okay” at best, really' }, { A: 'Works — fine' }];
+    const text = JSON.stringify({
+      values: [
+        { A: 'okay at best really', output: 'mixed' },
+        { A: '“Works” - fine!', output: 'positive' },
+      ],
+    });
+    expect(parseEchoBatchResponse(text, fancy, ['A'])).toEqual(['mixed', 'positive']);
+  });
+
+  it('keeps Unicode letters when normalizing echoes', () => {
+    const jp = [{ A: '速い配送と長持ちバッテリー' }];
+    const text = JSON.stringify({
+      values: [{ A: '速い配送と長持ちバッテリー。', output: '良い' }],
+    });
+    expect(parseEchoBatchResponse(text, jp, ['A'])).toEqual(['良い']);
+  });
+
+  it('matches a shortened echo to its unique row (Qwen 0.5B drift), ignoring fabricated rows', () => {
+    const reviews = [
+      { review: 'Setup took five minutes and it just works. Highly recommend.' },
+      { review: 'The app keeps crashing and support never replied.' },
+      { review: 'Arrived scratched and the replacement was also faulty.' },
+    ];
+    const text = JSON.stringify({
+      values: [
+        { review: 'Setup took five minutes and it just works.', output: 'Easy setup' },
+        { review: 'Highly recommend.', output: 'hallucinated row' },
+        {
+          review: 'Arrived scratched and the replacement was also faulty.',
+          output: 'Faulty',
+        },
+        {
+          review: 'The app keeps crashing and support never replied.',
+          output: 'Crashes',
+        },
+      ],
+    });
+    expect(parseEchoBatchResponse(text, reviews, ['review'])).toEqual([
+      'Easy setup',
+      'Crashes',
+      'Faulty',
+    ]);
+  });
+
+  it('accepts an echo with extra trailing words when it uniquely fits', () => {
+    const short = [{ A: 'Battery died after two days' }];
+    const text = JSON.stringify({
+      values: [{ A: 'Battery died after two days of normal use', output: 'bad battery' }],
+    });
+    expect(parseEchoBatchResponse(text, short, ['A'])).toEqual(['bad battery']);
+  });
+
+  it('refuses to guess when a shortened echo fits more than one row', () => {
+    const similar = [
+      { note: 'Customer said the delivery was fast and the packaging was great' },
+      { note: 'Customer said the delivery was fast and the box arrived damaged' },
+    ];
+    const text = JSON.stringify({
+      values: [{ note: 'Customer said the delivery was fast', output: 'Fast delivery' }],
+    });
+    expect(parseEchoBatchResponse(text, similar, ['note'])).toEqual([null, null]);
+  });
+
+  it('does not fuzzy-match a short echo prefix', () => {
+    const short = [{ A: 'Fast shipping and battery lasts all day' }];
+    const text = JSON.stringify({
+      values: [{ A: 'Fast shipping', output: 'x' }],
+    });
+    expect(parseEchoBatchResponse(text, short, ['A'])).toEqual([null]);
+  });
 });
