@@ -127,6 +127,8 @@ export interface EndpointCompletionRequest {
   system: string;
   prompt: string;
   maxTokens?: number;
+  temperature?: number;
+  topP?: number;
   /** JSON schema for grammar-constrained decoding (llama.cpp json_schema). */
   responseSchema?: Record<string, unknown>;
   signal?: AbortSignal;
@@ -161,7 +163,8 @@ export async function completeViaEndpoint(
         { role: 'system', content: req.system },
         { role: 'user', content: req.prompt },
       ],
-      temperature: 0,
+      temperature: req.temperature ?? 0,
+      ...(req.topP !== undefined ? { top_p: req.topP } : {}),
       ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
       ...(req.responseSchema
         ? {
@@ -185,7 +188,10 @@ export async function completeViaEndpoint(
   };
   const text = body.choices?.[0]?.message?.content;
   if (typeof text !== 'string' || text === '') {
-    throw new Error('Local server returned no text');
+    throw new EndpointRequestError(
+      200,
+      'The local server returned no text. Check that the model is a chat/instruct model and still loaded.',
+    );
   }
   return text;
 }

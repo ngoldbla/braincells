@@ -13,6 +13,9 @@ export interface CompletionRequest {
   prompt: string;
   /** Response token cap; scaled up for batched requests. */
   maxTokens?: number;
+  /** 0 for deterministic transforms; raised for list-enumeration retries. */
+  temperature?: number;
+  topP?: number;
   /**
    * JSON schema the response must satisfy. Providers with constrained
    * decoding (WebLLM/XGrammar, llama.cpp grammars, OpenRouter structured
@@ -28,8 +31,10 @@ export interface CompletionProvider {
   /** 'openrouter' requests are throttled and budget-metered; 'local'
    * (in-browser WebGPU) and 'endpoint' (local llama.cpp server) are not. */
   kind: 'openrouter' | 'local' | 'endpoint';
-  /** One-time setup (e.g. the model weight download), reporting progress. */
-  prepare(onProgress: (activity: string) => void): Promise<void>;
+  /** One-time setup (e.g. the model weight download), reporting progress.
+   * `signal` aborts waiting on the boot (the download itself may continue and
+   * be reused by the next run). */
+  prepare(onProgress: (activity: string) => void, signal?: AbortSignal): Promise<void>;
   complete(req: CompletionRequest): Promise<string>;
 }
 
@@ -38,7 +43,7 @@ export function createProvider(model: string, apiKey: string | null): Completion
   if (isLocalModel(model)) {
     return {
       kind: 'local',
-      prepare: (onProgress) => prepareLocalEngine(model, onProgress),
+      prepare: (onProgress, signal) => prepareLocalEngine(model, onProgress, signal),
       complete: (req) => completeLocally(model, req),
     };
   }
@@ -87,6 +92,8 @@ export function createProvider(model: string, apiKey: string | null): Completion
           system: req.system,
           prompt: req.prompt,
           maxTokens: req.maxTokens,
+          temperature: req.temperature,
+          topP: req.topP,
           responseSchema: schema,
           signal: req.signal,
         });

@@ -423,6 +423,14 @@ try {
         body: JSON.stringify({
           data: [
             { id: 'paid/model', name: 'Paid' },
+            // A tool-only endpoint first in catalog order (as OpenRouter's
+            // live catalog currently leads with!) must not become the default.
+            {
+              id: 'scaledown/toolcall-fast:free',
+              name: 'Toolcall Fast',
+              architecture: { modality: 'text->text' },
+              supported_parameters: ['tool_choice', 'tools'],
+            },
             { id: 'mock/mock-model:free', name: 'Mock Free' },
           ],
         }),
@@ -471,7 +479,19 @@ try {
 
   await page.click('button:has-text("Run test completion")');
   await page.waitForSelector('text=Completion succeeded', { timeout: 30000 });
-  ok(':free model list fetched and test completion succeeded browser-direct');
+  const testCardText = await page
+    .locator('section:has-text("OpenRouter")')
+    .last()
+    .innerText();
+  if (
+    !testCardText.includes('mock/mock-model:free') ||
+    testCardText.includes('toolcall')
+  ) {
+    throw new Error(
+      `test completion picked the wrong model: ${testCardText.slice(0, 300)}`,
+    );
+  }
+  ok(':free model list fetched, tool-only model skipped, test completion succeeded');
 
   await page.click('button:has-text("Disconnect")');
   await page.waitForSelector('button:has-text("Connect OpenRouter")', {
@@ -495,12 +515,48 @@ try {
   await page.click('a:has-text("tiny")');
   await page.waitForSelector('canvas', { timeout: 30000 });
   await page.click('button:has-text("AI column")');
-  await page.fill('input[placeholder="sentiment"]', 'echo');
+  // The model dropdown must filter out the tool-only free model that leads the
+  // mocked catalog, and default to the usable free model instead.
+  await page.waitForFunction(
+    () =>
+      document.querySelector('select[aria-label="Model"]')?.value ===
+      'mock/mock-model:free',
+    null,
+    { timeout: 15000 },
+  );
+  const freeOptionValues = await page
+    .locator('select[aria-label="Model"] option')
+    .evaluateAll((els) => els.map((el) => el.value));
+  if (freeOptionValues.includes('scaledown/toolcall-fast:free')) {
+    throw new Error('tool-only free model should not be offered for column autofill');
+  }
+  if (!freeOptionValues.includes('mock/mock-model:free')) {
+    throw new Error('usable free model missing from dropdown');
+  }
+  ok('AI column dialog filters tool-only free models and defaults to a usable one');
   // Click-to-insert reference chips replace typing {{col_a}} by hand.
   await page.click('button:has-text("{{col_a}}")');
   if ((await page.locator('textarea').inputValue()) !== '{{col_a}}') {
     throw new Error('reference chip did not insert {{col_a}}');
   }
+  // One-click starter prompts fill both the template and an empty column name.
+  await page.click('button:has-text("Summarize")');
+  const starterTemplate = await page.locator('textarea').inputValue();
+  const starterName = await page.locator('input[placeholder="sentiment"]').inputValue();
+  if (!starterTemplate.includes('{{col_a}}') || starterName !== 'summary') {
+    throw new Error(
+      `starter prompt did not prefill: name="${starterName}" template="${starterTemplate}"`,
+    );
+  }
+  await page.click('button:has-text("Classify")');
+  if (!(await page.locator('textarea').inputValue()).includes('sentiment of {{col_a}}')) {
+    throw new Error('Classify starter did not replace the template');
+  }
+  if ((await page.locator('input[placeholder="sentiment"]').inputValue()) !== 'summary') {
+    throw new Error('starter replaced the column name the user already had');
+  }
+  ok('starter prompts prefill template and column name without overwriting user input');
+  await page.fill('input[placeholder="sentiment"]', 'echo');
   await page.fill('textarea', 'Echo the value of {{col_a}}.');
   await page.selectOption('select[aria-label="Model"]', 'mock/mock-model:free');
   await page.click('button:has-text("Create & generate")');
@@ -740,7 +796,9 @@ try {
     'select[aria-label="Model"]',
     'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
   );
-  // Local models default to 1 row per request — one gate call per row.
+  // Local models now default to 10 rows per request; choose 1 row here so the
+  // gate holds one row at a time and can prove mid-run painting.
+  await page.selectOption('label:has-text("Rows per request") select', '1');
   await page.click('button:has-text("Create & generate")');
   await page.waitForSelector('text=1/3 cells', { timeout: 30000 });
   await page.waitForTimeout(1000); // give the repaint a beat
@@ -812,7 +870,21 @@ try {
     let n = 0;
     globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
       onProgress('preparing on-device model — 100%');
-      return { complete: async () => `City ${++n}` };
+      return {
+        complete: async ({ prompt }) => {
+          // List-mode batch prompts ask for N distinct values (the default
+          // 10 rows per request on a 20-row blank sheet); answer with N fresh
+          // cities so both batches fill every row.
+          const batch = prompt.match(/Generate exactly (\d+) distinct values/);
+          if (batch) {
+            const count = Number(batch[1]);
+            return JSON.stringify({
+              values: Array.from({ length: count }, () => `City ${++n}`),
+            });
+          }
+          return `City ${++n}`;
+        },
+      };
     };
   });
   // Fresh context, fresh OPFS: a blank sheet (columns A/B/C, 20 rows).
@@ -833,6 +905,16 @@ try {
     'select[aria-label="Model"]',
     'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
   );
+  // On-device/local models default to a 20-row batch so a new 20-row blank
+  // sheet fills in one request (verified against real Qwen 0.5B).
+  const localBatchDefault = await p
+    .locator('label:has-text("Rows per request") select')
+    .inputValue();
+  if (localBatchDefault !== '20') {
+    throw new Error(
+      `expected 20 rows per request for local models, got ${localBatchDefault}`,
+    );
+  }
   // The submit button can sit below the fold on a phone viewport; click via
   // the DOM to sidestep Playwright's viewport actionability check.
   await p.$eval('button.btn-primary', (el) => el.click());
@@ -1087,6 +1169,47 @@ try {
   await context.unroute('https://openrouter.ai/**', failCompletions);
 } catch (e) {
   fail('generation failure path', e.message);
+}
+
+// 14b. OpenRouter data-policy 404: free models can be blocked by the account's
+// privacy settings. Stop on the first request and show the settings link.
+try {
+  let policyRequests = 0;
+  const dataPolicy = async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/v1/chat/completions') {
+      policyRequests++;
+      return route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: {
+            message:
+              'No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy',
+            code: 404,
+          },
+        }),
+      });
+    }
+    return route.fallback();
+  };
+  await context.route('https://openrouter.ai/**', dataPolicy);
+  await page.click('button:has-text("AI column")');
+  await page.fill('input[placeholder="sentiment"]', 'policycol');
+  await page.fill('textarea', 'Echo {{col_a}} under policy.');
+  await page.selectOption('select[aria-label="Model"]', 'mock/mock-model:free');
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=openrouter.ai/settings/privacy', { timeout: 30000 });
+  if (policyRequests !== 1) {
+    throw new Error(
+      `data-policy error retried instead of stopping (${policyRequests} requests)`,
+    );
+  }
+  ok('data-policy 404 stops at once with the privacy-settings fix');
+  await context.unroute('https://openrouter.ai/**', dataPolicy);
+  await page.click('button:has-text("Dismiss")');
+} catch (e) {
+  fail('OpenRouter data-policy failure path', e.message);
 }
 
 // --- teardown & summary -----------------------------------------------------

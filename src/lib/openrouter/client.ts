@@ -9,12 +9,79 @@ export interface OpenRouterModel {
   id: string;
   name: string;
   context_length?: number;
+  created?: number;
   /** Dollars per token, as strings ("0" for free models). */
   pricing?: { prompt?: string; completion?: string };
+  architecture?: {
+    modality?: string;
+    input_modalities?: string[];
+    output_modalities?: string[];
+  };
+  /** Request parameters the model's providers accept (OpenRouter metadata). */
+  supported_parameters?: string[];
 }
 
 export function isFreeModel(model: Pick<OpenRouterModel, 'id'>): boolean {
   return model.id.endsWith(':free');
+}
+
+/** Models whose output isn't text can't fill a spreadsheet cell. */
+function hasTextOutput(model: OpenRouterModel): boolean {
+  const arch = model.architecture;
+  if (!arch) return true;
+  if (Array.isArray(arch.output_modalities)) {
+    return arch.output_modalities.includes('text');
+  }
+  if (typeof arch.modality === 'string') {
+    const output = arch.modality.split('->')[1];
+    return output ? output.split('+').includes('text') : true;
+  }
+  return true;
+}
+
+/**
+ * OpenRouter hosts specialized tool-calling endpoints (for example
+ * scaledown/toolcall-fast:free) that advertise only tool_choice/tools and
+ * don't do ordinary chat completions. They can't autofill a column.
+ */
+export function isToolOnlyModel(model: OpenRouterModel): boolean {
+  const params = model.supported_parameters;
+  if (!Array.isArray(params) || params.length === 0) return false;
+  return params.every((p) => p === 'tools' || p === 'tool_choice');
+}
+
+/** A model that can do ordinary text-in/text-out completion for a column. */
+export function isGeneralChatModel(model: OpenRouterModel): boolean {
+  return hasTextOutput(model) && !isToolOnlyModel(model);
+}
+
+/** Whether the model's providers advertise JSON-schema structured outputs. */
+export function supportsStructuredOutputs(model: OpenRouterModel): boolean {
+  const params = model.supported_parameters ?? [];
+  return params.includes('structured_outputs') || params.includes('response_format');
+}
+
+/**
+ * Pick the models worth showing for autofill, best default first: ordinary
+ * text chat models only (drops tool-only and non-text endpoints), `~`-prefixed
+ * alias entries last, structured-output support preferred, catalog order
+ * otherwise. OpenRouter's catalog order is newest-first and can lead with a
+ * specialized model that fails at plain chat, so never take it verbatim.
+ */
+export function rankFreeModels(models: OpenRouterModel[]): OpenRouterModel[] {
+  return models
+    .map((model, index) => ({ model, index }))
+    .filter(({ model }) => isGeneralChatModel(model))
+    .sort((a, b) => {
+      const aHidden = a.model.id.startsWith('~') ? 1 : 0;
+      const bHidden = b.model.id.startsWith('~') ? 1 : 0;
+      if (aHidden !== bHidden) return aHidden - bHidden;
+      const aStructured = supportsStructuredOutputs(a.model) ? 0 : 1;
+      const bStructured = supportsStructuredOutputs(b.model) ? 0 : 1;
+      if (aStructured !== bStructured) return aStructured - bStructured;
+      return a.index - b.index;
+    })
+    .map(({ model }) => model);
 }
 
 /** Fetch the full model catalog (free and paid). */
@@ -132,10 +199,30 @@ export class OpenRouterProviderError extends OpenRouterRequestError {
 }
 
 /**
+ * The 404 OpenRouter returns when the account's privacy / data-policy
+ * settings exclude every endpoint for a free model ("No endpoints found
+ * matching your data policy" / "0 endpoints ... guardrail restrictions and
+ * data policy"). Every free model will fail the same way until the user
+ * changes those settings, so stop at once with the fix.
+ */
+export class OpenRouterDataPolicyError extends OpenRouterRequestError {
+  constructor(model: string, detail: string) {
+    super(
+      404,
+      `OpenRouter blocked “${model}” under your account's data-policy settings${
+        detail ? ` (${detail.slice(0, 180)})` : ''
+      }. Free models usually require enabling “Free endpoints that may train on request data” and “Free endpoints that may publish prompts” at https://openrouter.ai/settings/privacy — then retry, or use an on-device model (no key) instead.`,
+    );
+    this.name = 'OpenRouterDataPolicyError';
+  }
+}
+
+/**
  * Turn a failed `/chat/completions` response body into a typed error. A 404
  * whose body is OpenRouter's "no allowed providers" shape becomes an
- * actionable OpenRouterProviderError; everything else keeps the raw status +
- * body so 429 backoff and generic surfacing still work.
+ * actionable OpenRouterProviderError; its data-policy/guardrail shape becomes
+ * OpenRouterDataPolicyError; everything else keeps the raw status + body so
+ * 429 backoff and generic surfacing still work.
  */
 function toCompletionError(
   status: number,
@@ -150,13 +237,21 @@ function toCompletionError(
           metadata?: { available_providers?: string[]; requested_providers?: string[] };
         };
       };
+      const message = parsed.error?.message ?? '';
       const meta = parsed.error?.metadata;
-      if (meta && /no allowed providers/i.test(parsed.error?.message ?? '')) {
+      if (meta && /no allowed providers/i.test(message)) {
         return new OpenRouterProviderError(
           model,
           meta.available_providers ?? [],
           meta.requested_providers ?? [],
         );
+      }
+      if (
+        /no endpoints? .*(?:data policy|guardrail)|matching your .*?(?:data )?policy|guardrail restrictions and data policy/i.test(
+          message,
+        )
+      ) {
+        return new OpenRouterDataPolicyError(model, message);
       }
     } catch {
       // Not the JSON shape we expected — fall through to the generic error.
@@ -182,6 +277,8 @@ export async function runCompletion(
     system?: string;
     prompt: string;
     maxTokens?: number;
+    temperature?: number;
+    topP?: number;
     /** JSON schema for OpenRouter structured outputs (response_format). */
     responseSchema?: Record<string, unknown>;
     signal?: AbortSignal;
@@ -202,6 +299,8 @@ export async function runCompletion(
       model,
       messages,
       max_tokens: opts.maxTokens ?? 2048,
+      ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
+      ...(opts.topP !== undefined ? { top_p: opts.topP } : {}),
       ...(opts.responseSchema
         ? {
             response_format: {
@@ -278,6 +377,7 @@ export async function runTestCompletionOnFreeModels(
 ): Promise<CompletionResult> {
   if (!models.length) throw new Error('No :free models in the catalog');
   let lastProviderError: OpenRouterProviderError | undefined;
+  let lastEmptyError: Error | undefined;
   for (const model of models) {
     onAttempt(model);
     try {
@@ -287,11 +387,18 @@ export async function runTestCompletionOnFreeModels(
         lastProviderError = err;
         continue; // This model's providers are all disallowed — try the next.
       }
+      // A specialized model that answered without text isn't proof the key
+      // is broken — move on to the next free model.
+      if (err instanceof Error && /contained no text/i.test(err.message)) {
+        lastEmptyError = err;
+        continue;
+      }
       throw err; // Bad key, rate limit, network: not something another model fixes.
     }
   }
   throw (
     lastProviderError ??
+    lastEmptyError ??
     new Error('No reachable :free models — none of the catalog’s free models completed.')
   );
 }

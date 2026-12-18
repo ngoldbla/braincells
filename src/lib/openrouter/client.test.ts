@@ -5,7 +5,9 @@ import {
   listFreeModels,
   listModels,
   modelPriceLabel,
+  OpenRouterDataPolicyError,
   OpenRouterProviderError,
+  rankFreeModels,
   runCompletion,
   runTestCompletion,
   runTestCompletionOnFreeModels,
@@ -54,6 +56,100 @@ describe('runCompletion', () => {
     });
     const without = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
     expect(without.response_format).toBeUndefined();
+    expect(without.temperature).toBeUndefined();
+    expect(without.top_p).toBeUndefined();
+  });
+
+  it('passes sampling temperature and top_p through for list-mode retries', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => ok('x/y:free'));
+    await runCompletion(
+      'key',
+      'x/y:free',
+      { prompt: 'p', temperature: 0.7, topP: 0.95 },
+      fetchMock,
+    );
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.temperature).toBe(0.7);
+    expect(body.top_p).toBe(0.95);
+  });
+
+  it('turns OpenRouter data-policy 404s into an actionable privacy-settings error', async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message:
+                'No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy',
+              code: 404,
+            },
+          }),
+          { status: 404 },
+        ),
+    );
+    const err = await runCompletion(
+      'k',
+      'google/gemma-4-31b-it:free',
+      { prompt: 'p' },
+      fetchMock,
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(OpenRouterDataPolicyError);
+    expect(err.status).toBe(404);
+    expect(err.message).toContain('google/gemma-4-31b-it:free');
+    expect(err.message).toContain('openrouter.ai/settings/privacy');
+    expect(err.message).toContain('Free endpoints that may train');
+  });
+});
+
+describe('rankFreeModels', () => {
+  const catalog = [
+    {
+      id: 'scaledown/toolcall-fast:free',
+      name: 'Toolcall',
+      supported_parameters: ['tool_choice', 'tools'],
+      architecture: { modality: 'text->text' },
+    },
+    {
+      id: '~recursive/flint-latest:free',
+      name: 'Flint alias',
+      supported_parameters: ['temperature', 'response_format'],
+      architecture: { modality: 'text->text' },
+    },
+    {
+      id: 'google/gemma-4-31b-it:free',
+      name: 'Gemma',
+      supported_parameters: ['temperature', 'response_format'],
+      architecture: { modality: 'text+image->text' },
+    },
+    {
+      id: 'nvidia/nemotron-lightning:free',
+      name: 'Nemotron',
+      supported_parameters: ['temperature'],
+      architecture: { modality: 'text->text' },
+    },
+    {
+      id: 'black-forest-labs/flux:free',
+      name: 'Image model',
+      supported_parameters: ['temperature'],
+      architecture: { modality: 'text->image' },
+    },
+  ];
+
+  it('drops tool-only and non-text models, puts hidden aliases last, and prefers structured outputs', () => {
+    expect(rankFreeModels(catalog).map((m) => m.id)).toEqual([
+      'google/gemma-4-31b-it:free',
+      'nvidia/nemotron-lightning:free',
+      '~recursive/flint-latest:free',
+    ]);
+  });
+
+  it('keeps models that omit metadata (and legacy mocks) in catalog order', () => {
+    expect(
+      rankFreeModels([
+        { id: 'deepseek/deepseek-chat:free', name: 'DeepSeek (free)' },
+        { id: 'qwen/qwen-2.5-72b:free', name: 'Qwen (free)' },
+      ]).map((m) => m.id),
+    ).toEqual(['deepseek/deepseek-chat:free', 'qwen/qwen-2.5-72b:free']);
   });
 });
 
@@ -247,11 +343,55 @@ describe('runTestCompletionOnFreeModels', () => {
     expect(attempted).toEqual(['a:free', 'b:free', 'c:free']);
   });
 
+  it('skips a model that returns no text and completes on the next one', async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { model: string };
+      if (body.model === 'a:free') {
+        return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), {
+          status: 200,
+        });
+      }
+      return ok(body.model);
+    });
+    const attempted: string[] = [];
+    const result = await runTestCompletionOnFreeModels(
+      'k',
+      models,
+      (m) => attempted.push(m.id),
+      fetchMock,
+    );
+    expect(result.model).toBe('b:free');
+    expect(attempted).toEqual(['a:free', 'b:free']);
+  });
+
   it('stops immediately on a non-provider error (e.g. bad key) without trying more models', async () => {
     const fetchMock = vi.fn(async () => new Response('no auth', { status: 401 }));
     await expect(
       runTestCompletionOnFreeModels('k', models, () => {}, fetchMock),
     ).rejects.toThrow('401');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops on a data-policy 404 instead of trying every free model', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message:
+                'No endpoints found matching your data policy (Free model training)',
+            },
+          }),
+          { status: 404 },
+        ),
+    );
+    const err = await runTestCompletionOnFreeModels(
+      'k',
+      models,
+      () => {},
+      fetchMock,
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(OpenRouterDataPolicyError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

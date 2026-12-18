@@ -29,15 +29,15 @@ export interface LocalModelInfo {
 export const LOCAL_MODELS: LocalModelInfo[] = [
   {
     id: 'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
-    name: 'Qwen 2.5 0.5B — on this device (~0.5 GB download)',
+    name: 'Qwen 2.5 0.5B — on this device (~0.3 GB download)',
   },
   {
     id: 'local/Qwen2.5-1.5B-Instruct-q4f16_1-MLC',
-    name: 'Qwen 2.5 1.5B — on this device (~1.6 GB download)',
+    name: 'Qwen 2.5 1.5B — on this device (~1.1 GB download)',
   },
   {
     id: 'local/SmolLM2-1.7B-Instruct-q4f16_1-MLC',
-    name: 'SmolLM2 1.7B — on this device (~1.8 GB download)',
+    name: 'SmolLM2 1.7B — on this device (~1.0 GB download)',
   },
 ];
 
@@ -49,19 +49,28 @@ export const LOCAL_MODELS: LocalModelInfo[] = [
 export const LOCAL_MODELS_F32: LocalModelInfo[] = [
   {
     id: 'local/Qwen2.5-0.5B-Instruct-q4f32_1-MLC',
-    name: 'Qwen 2.5 0.5B (compatibility) — on this device (~0.5 GB download)',
+    name: 'Qwen 2.5 0.5B (compatibility) — on this device (~0.3 GB download)',
   },
 ];
 
 export interface LocalCompletionRequest {
   system: string;
   prompt: string;
+  /** Response token cap; passed through to WebLLM so long answers aren't cut. */
+  maxTokens?: number;
+  /** 0 for deterministic transforms; higher for list enumeration retries. */
+  temperature?: number;
+  topP?: number;
   /** JSON schema enforced at decode time via WebLLM's XGrammar backend. */
   responseSchema?: Record<string, unknown>;
+  /** Cancels a pending boot or an in-flight completion (user Stop/timeout). */
+  signal?: AbortSignal;
 }
 
 export interface LocalEngine {
   complete(req: LocalCompletionRequest): Promise<string>;
+  /** Stop an in-flight generation so the next request starts cleanly. */
+  interrupt?(): void | Promise<void>;
 }
 
 type LocalEngineFactory = (
@@ -158,7 +167,83 @@ export function localErrorMessage(err: unknown): string {
   if (/out of memory|memory allocation|exceeds.*limit/i.test(raw)) {
     return `The on-device model ran out of GPU memory (${raw.slice(0, 160)}). Try a smaller model or close other GPU-heavy tabs.`;
   }
+  if (
+    /failed to fetch|fetch failed|networkerror|load failed|\bERR_[A-Z_]+|\b404\b/i.test(
+      raw,
+    )
+  ) {
+    return `Couldn't download the on-device model (${raw.slice(0, 160)}). Check your internet connection and try again — parts already downloaded stay cached. You can also connect OpenRouter or a local server instead.`;
+  }
   return raw;
+}
+
+/**
+ * Turn WebLLM's verbose progress report into a short, honest status line.
+ * Its `progress` only updates once per model shard (so a slow connection can
+ * sit at 0% for a minute); the accompanying `text` carries MB/shard details
+ * that tell the user the download is actually moving.
+ */
+export function formatLocalProgress(report: { progress: number; text?: string }): string {
+  const text = report.text ?? '';
+  const fetchMatch = text.match(
+    /(Fetching|Loading) (?:param cache|model from cache)\[(\d+)\/(\d+)\]: (\d+)MB (?:fetched|loaded)\. (\d+)% completed/,
+  );
+  if (fetchMatch) {
+    const [, verb, shard, total, mb, pct] = fetchMatch;
+    const label =
+      verb === 'Fetching' ? 'downloading on-device model' : 'loading cached model';
+    return `${label} — ${mb} MB (${pct}%, part ${shard}/${total})`;
+  }
+  if (/Start to fetch params/i.test(text)) return 'starting on-device model download';
+  if (/GPU shader modules/i.test(text)) return 'compiling on-device model for this GPU';
+  if (/Finish loading on WebGPU/i.test(text)) return 'on-device model ready';
+  const pct = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.round((Number.isFinite(report.progress) ? report.progress : 0) * 100),
+    ),
+  );
+  return report.progress < 1
+    ? `preparing on-device model — ${pct}%`
+    : 'loading on-device model';
+}
+
+function makeAbortError(): Error {
+  if (typeof DOMException === 'function') {
+    return new DOMException('The operation was aborted.', 'AbortError');
+  }
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+export function isAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+/** Settle with `promise`, unless `signal` aborts first. */
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(makeAbortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(makeAbortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 async function webllmEngine(
@@ -166,24 +251,30 @@ async function webllmEngine(
   onProgress: (activity: string) => void,
 ): Promise<LocalEngine> {
   // WebLLM is several MB of JS; load it only when a local model is used.
+  onProgress('loading on-device model runtime');
   const webllm = await import('@mlc-ai/web-llm');
   const engine = await webllm.CreateMLCEngine(modelId, {
     initProgressCallback: (p) => {
-      onProgress(
-        p.progress < 1
-          ? `preparing on-device model — ${Math.round(p.progress * 100)}%`
-          : 'loading on-device model',
-      );
+      onProgress(formatLocalProgress(p));
     },
   });
   return {
-    complete: async ({ system, prompt, responseSchema }) => {
+    complete: async ({
+      system,
+      prompt,
+      maxTokens,
+      temperature,
+      topP,
+      responseSchema,
+    }) => {
       const res = await engine.chat.completions.create({
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: prompt },
         ],
-        temperature: 0,
+        temperature: temperature ?? 0,
+        ...(topP !== undefined ? { top_p: topP } : {}),
+        ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
         ...(responseSchema
           ? {
               response_format: {
@@ -199,53 +290,79 @@ async function webllmEngine(
       }
       return text;
     },
+    interrupt: () => engine.interruptGenerate(),
   };
+}
+
+interface EngineEntry {
+  promise: Promise<LocalEngine>;
+  /** Progress callbacks of the run(s) currently waiting on this boot. */
+  listeners: Set<(activity: string) => void>;
 }
 
 /**
  * One engine per model id, kept for the session: the first prepare pays the
- * download/compile cost, every later run reuses it.
+ * download/compile cost, every later run reuses it (including a boot that is
+ * still in progress after the user stopped waiting).
  */
-const engines = new Map<string, Promise<LocalEngine>>();
+const engines = new Map<string, EngineEntry>();
 
-function getEngine(
+function engineEntry(
   model: string,
-  onProgress: (activity: string) => void,
-): Promise<LocalEngine> {
+  onProgress?: (activity: string) => void,
+): EngineEntry {
   const modelId = model.slice(LOCAL_MODEL_PREFIX.length);
-  let engine = engines.get(modelId);
-  if (!engine) {
+  let entry = engines.get(modelId);
+  if (!entry) {
+    const listeners = new Set<(activity: string) => void>();
+    if (onProgress) listeners.add(onProgress);
     const factory = globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY ?? webllmEngine;
-    engine = factory(modelId, onProgress);
-    engines.set(modelId, engine);
+    const promise = factory(modelId, (activity) => {
+      for (const listener of [...listeners]) listener(activity);
+    });
+    entry = { promise, listeners };
+    engines.set(modelId, entry);
     // A failed boot (out of GPU memory, download aborted) must not poison
     // every later attempt.
-    engine.catch(() => engines.delete(modelId));
+    promise.catch(() => {
+      if (engines.get(modelId) === entry) engines.delete(modelId);
+    });
+  } else if (onProgress) {
+    entry.listeners.add(onProgress);
   }
-  return engine;
+  return entry;
 }
 
 /** Download/compile the model up front so progress lands before generation. */
 export async function prepareLocalEngine(
   model: string,
   onProgress: (activity: string) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) throw makeAbortError();
+  const entry = engineEntry(model, onProgress);
+  const registered: EngineEntry[] = [entry];
   try {
-    await getEngine(model, onProgress);
+    await raceAbort(entry.promise, signal);
   } catch (err) {
+    if (signal?.aborted || isAbortError(err)) throw makeAbortError();
     const fallback = f16FallbackModel(model, err);
     if (!fallback) throw new Error(localErrorMessage(err));
+    const fallbackEntry = engineEntry(fallback, onProgress);
+    registered.push(fallbackEntry);
     try {
-      await getEngine(fallback, onProgress);
+      await raceAbort(fallbackEntry.promise, signal);
       // Point the originally selected model id at the working fallback so
       // completeLocally (which resolves by model id) reuses the engine.
       const fallbackId = fallback.slice(LOCAL_MODEL_PREFIX.length);
-      const fallbackEngine = engines.get(fallbackId);
-      if (fallbackEngine)
-        engines.set(model.slice(LOCAL_MODEL_PREFIX.length), fallbackEngine);
+      const working = engines.get(fallbackId);
+      if (working) engines.set(model.slice(LOCAL_MODEL_PREFIX.length), working);
     } catch (fallbackErr) {
+      if (signal?.aborted || isAbortError(fallbackErr)) throw makeAbortError();
       throw new Error(localErrorMessage(fallbackErr));
     }
+  } finally {
+    for (const e of registered) e.listeners.delete(onProgress);
   }
 }
 
@@ -254,10 +371,29 @@ export async function completeLocally(
   model: string,
   req: LocalCompletionRequest,
 ): Promise<string> {
+  let engine: LocalEngine;
   try {
-    const engine = await getEngine(model, () => {});
-    return await engine.complete(req);
+    engine = await raceAbort(engineEntry(model).promise, req.signal);
   } catch (err) {
+    if (req.signal?.aborted || isAbortError(err)) throw makeAbortError();
     throw new Error(localErrorMessage(err));
+  }
+  if (req.signal?.aborted) throw makeAbortError();
+  let onAbort: (() => void) | undefined;
+  try {
+    const aborted = new Promise<never>((_, reject) => {
+      if (!req.signal) return;
+      onAbort = () => {
+        reject(makeAbortError());
+        void Promise.resolve(engine.interrupt?.()).catch(() => {});
+      };
+      req.signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return await Promise.race([engine.complete(req), aborted]);
+  } catch (err) {
+    if (req.signal?.aborted || isAbortError(err)) throw makeAbortError();
+    throw new Error(localErrorMessage(err));
+  } finally {
+    if (req.signal && onAbort) req.signal.removeEventListener('abort', onAbort);
   }
 }

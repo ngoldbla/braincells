@@ -22,6 +22,7 @@ import {
   LOCAL_MODELS_F32,
   type LocalModelMode,
 } from '@/lib/ai/local';
+import { buildStarters, type ColumnStarter } from '@/lib/ai/starters';
 import { extractRefs } from '@/lib/ai/template';
 import type { ColumnInfo } from '@/lib/duckdb/types';
 import { isPaidEligible } from '@/lib/openrouter/account';
@@ -30,6 +31,7 @@ import {
   listModels,
   modelPriceLabel,
   type OpenRouterModel,
+  rankFreeModels,
 } from '@/lib/openrouter/client';
 import { getStoredKey } from '@/lib/openrouter/connection';
 import { Modal } from './Modal';
@@ -69,11 +71,13 @@ export function AIColumnDialog({
   const [template, setTemplate] = useState(existing?.template ?? '');
   const templateRef = useRef<HTMLTextAreaElement>(null);
   const [model, setModel] = useState(existing?.model ?? '');
-  // Unmetered models get single-row requests from the start (see the effect
-  // below, which only catches mid-dialog switches, not the initial model).
+  // Providers start batched: 20 rows for unmetered local models (Qwen 0.5B
+  // returns 20 distinct list values in one request, filling a new 20-row
+  // sheet; large batches fall back to single rows if context runs out), 10
+  // for OpenRouter to stretch its request budget.
   const [batchSize, setBatchSize] = useState(
     existing && (isLocalModel(existing.model) || isEndpointModel(existing.model))
-      ? 1
+      ? 20
       : 10,
   );
   const [overwrite, setOverwrite] = useState(false);
@@ -171,8 +175,14 @@ export function AIColumnDialog({
       .then((all) => {
         if (stale) return;
         // Free users only see the free tier; credited users get the whole
-        // catalog (paid models are gated in the dropdown below).
-        const list = paidEligible ? all : all.filter(isFreeModel);
+        // catalog (paid models are gated in the dropdown below). Rank the
+        // free list so tool-only/non-text endpoints don't lead and become the
+        // default; fall back to the raw free list only if nothing is ranked.
+        const rankedFree = rankFreeModels(all.filter(isFreeModel));
+        const freeChoices = rankedFree.length ? rankedFree : all.filter(isFreeModel);
+        const list = paidEligible
+          ? [...freeChoices, ...all.filter((m) => !isFreeModel(m))]
+          : freeChoices;
         setModels(list);
         setModel((current) => {
           if (current) return current;
@@ -184,8 +194,8 @@ export function AIColumnDialog({
           ) {
             return last;
           }
-          // Default to the first free model so nobody lands on a paid model by
-          // accident; fall back to the first of whatever's available.
+          // Default to the best-ranked free model so nobody lands on a paid
+          // model or a specialized endpoint by accident.
           return list.find(isFreeModel)?.id ?? list[0]?.id ?? '';
         });
       })
@@ -213,6 +223,15 @@ export function AIColumnDialog({
         : current,
     );
   }, [canUseLocal, localCatalog]);
+
+  const starters = useMemo(() => buildStarters(columns), [columns]);
+  const applyStarter = (starter: ColumnStarter) => {
+    setTemplate(starter.template);
+    if (!existing) {
+      setName((current) => (current.trim() === '' ? starter.columnName : current));
+    }
+    requestAnimationFrame(() => templateRef.current?.focus());
+  };
 
   const insertReference = (columnName: string) => {
     const token = `{{${columnName}}}`;
@@ -280,8 +299,6 @@ export function AIColumnDialog({
     }
   };
 
-  // Small on-device/local-server models handle the JSON batch format poorly
-  // and have no request cap to stretch; default them to single-row requests.
   const localSelected = isLocalModel(model);
   const endpointSelected = isEndpointModel(model);
   const unmeteredSelected = localSelected || endpointSelected;
@@ -289,7 +306,7 @@ export function AIColumnDialog({
   useEffect(() => {
     if (prevUnmeteredRef.current !== unmeteredSelected) {
       prevUnmeteredRef.current = unmeteredSelected;
-      setBatchSize(unmeteredSelected ? 1 : 10);
+      setBatchSize(unmeteredSelected ? 20 : 10);
     }
   }, [unmeteredSelected]);
 
@@ -351,6 +368,23 @@ export function AIColumnDialog({
             )}
           </label>
         )}
+
+        <div>
+          <span className="mb-1 block text-sm text-muted">Start from a template</span>
+          <div className="flex flex-wrap gap-1.5">
+            {starters.map((starter) => (
+              <button
+                type="button"
+                key={starter.id}
+                onClick={() => applyStarter(starter)}
+                aria-pressed={template === starter.template}
+                className="rounded-xs border border-hairline bg-surface-soft px-2 py-1 text-xs text-ink hover:bg-surface-strong active:bg-surface-strong aria-pressed:border-info-border aria-pressed:bg-surface-strong"
+              >
+                {starter.label}
+              </button>
+            ))}
+          </div>
+        </div>
 
         <label className="block">
           <span className="mb-1 block text-sm text-muted">
@@ -578,7 +612,9 @@ export function AIColumnDialog({
         {localSelected ? (
           <p className="text-sm text-muted">
             Runs entirely on this device over WebGPU. The first use downloads the model
-            once and caches it in the browser; nothing is sent anywhere.
+            once (hundreds of megabytes — progress and MB downloaded show in the sheet
+            header; keep the tab open, it can take a few minutes on a slow connection) and
+            caches it in the browser; nothing is sent anywhere.
           </p>
         ) : endpointSelected ? (
           <p className="text-sm text-muted">

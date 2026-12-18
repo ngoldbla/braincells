@@ -20,7 +20,11 @@ import {
   getValidatedRowIds,
   updateColumnCells,
 } from '../duckdb/engine';
-import { OpenRouterProviderError, OpenRouterRequestError } from '../openrouter/client';
+import {
+  OpenRouterDataPolicyError,
+  OpenRouterProviderError,
+  OpenRouterRequestError,
+} from '../openrouter/client';
 import {
   batchValuesSchema,
   buildBatchPrompt,
@@ -37,6 +41,7 @@ import {
   SYSTEM_PROMPT,
 } from './batch';
 import { getBudget, recordAttempt, remaining } from './budget';
+import { isAbortError } from './local';
 import type { CompletionProvider } from './provider';
 import { extractRefs } from './template';
 
@@ -48,11 +53,16 @@ const RETRY_BACKOFF_MS = [5_000, 15_000, 45_000];
 const MAX_CONSECUTIVE_FAILURES = 3;
 /** Validated cells included as few-shot examples per prompt (PRD R13). */
 const FEW_SHOT_LIMIT = 5;
-/** Extra attempts when a list-mode value duplicates an already-used one. */
-const LIST_DUP_RETRIES = 1;
+/** Extra attempts when a list-mode value duplicates an already-used one.
+ * Retries raise the sampling temperature: at temperature 0 the same prompt
+ * deterministically reproduces the duplicate (verified on Qwen 0.5B). */
+const LIST_DUP_RETRIES = 2;
+/** Sampling temperatures for list-single attempts (attempt 0 is the model's
+ * deterministic default). Higher values shake a weak model off its top pick. */
+const LIST_RETRY_TEMPERATURES = [0.7, 1.0];
 /** Consecutive rows with no fresh value before the run stops asking: the
  * model has run out of distinct answers, and every further request would be
- * wasted budget. */
+ * wasted budget. Unmetered models get one extra row's worth of tries. */
 const LIST_EXHAUSTED_STREAK = 3;
 /** Cancel any single request that hasn't answered after this long. */
 const REQUEST_TIMEOUT_MS = 120_000;
@@ -189,6 +199,7 @@ async function requestWithBudget(
   state: { lastRequestAt: number },
   report: (activity: string) => void,
   responseSchema?: Record<string, unknown>,
+  sampling?: { temperature?: number; topP?: number },
 ): Promise<string | null> {
   const metered = opts.provider.kind === 'openrouter';
   for (let attempt = 0; ; attempt++) {
@@ -206,6 +217,8 @@ async function requestWithBudget(
         system: SYSTEM_PROMPT,
         prompt,
         maxTokens,
+        temperature: sampling?.temperature,
+        topP: sampling?.topP,
         responseSchema,
         signal: requestSignal(opts.signal),
       });
@@ -293,8 +306,11 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   const state = { lastRequestAt: 0 };
   const batchSize = Math.max(1, Math.floor(opts.batchSize));
   const metered = opts.provider.kind === 'openrouter';
-
+  /** Once a run has finished, late boot progress from a cancelled download
+   * must not resurrect its progress banner. */
+  let finished = false;
   const report = (activity: string) => {
+    if (finished) return;
     const budget = metered ? getBudget() : null;
     opts.onProgress({
       generated,
@@ -304,11 +320,6 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
       activity,
     });
   };
-  report(target ? 'starting' : 'nothing to generate');
-  if (target) {
-    // On-device models pay a one-time download/compile here; surface it.
-    await opts.provider.prepare(report);
-  }
 
   const writeResults = async (rows: PendingRow[], texts: string[]) => {
     const updates = rows.map((row, i) => ({
@@ -331,6 +342,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   };
 
   const finish = (reason: StopReason): GenerateResult => {
+    finished = true;
     if (listExhausted) {
       notes.push(
         'The model stopped producing new distinct values; remaining rows were left blank. Rerun later or try a stronger model.',
@@ -344,16 +356,32 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
     return { reason, generated, notes, promoted };
   };
 
+  report(target ? 'starting' : 'nothing to generate');
+  if (target) {
+    // On-device models pay a one-time download/compile here; surface it and
+    // let Stop abort the wait (the download may keep warming the cache).
+    try {
+      await opts.provider.prepare(report, opts.signal);
+    } catch (err) {
+      if (opts.signal?.aborted || opts.shouldStop() || isAbortError(err)) {
+        return finish('cancelled');
+      }
+      throw err;
+    }
+    if (opts.shouldStop()) return finish('cancelled');
+  }
+
   /**
    * One list-mode value the sheet doesn't have yet. A duplicate answer gets
-   * a bounded number of retries with an explicit "that one is used" nudge —
-   * at temperature 0 an unchanged prompt just reproduces the duplicate.
-   * Returns '' when the model can't produce a fresh value (the row stays
-   * blank), null when the run should stop.
+   * a bounded number of retries with an explicit "that one is used" nudge
+   * and a higher sampling temperature — at temperature 0 an unchanged prompt
+   * just reproduces the duplicate. Returns '' when the model can't produce a
+   * fresh value (the row stays blank), null when the run should stop.
    */
   const requestListValue = async (): Promise<string | null> => {
     let rejected: string | undefined;
     for (let attempt = 0; attempt <= LIST_DUP_RETRIES; attempt++) {
+      const retryTemperature = LIST_RETRY_TEMPERATURES[attempt - 1];
       const text = await requestWithBudget(
         opts,
         buildListSinglePrompt(opts.template, usedValues, rejected),
@@ -361,6 +389,9 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
         state,
         report,
         SINGLE_VALUE_SCHEMA,
+        retryTemperature === undefined
+          ? undefined
+          : { temperature: retryTemperature, topP: 0.95 },
       );
       if (text === null) return null;
       const fresh = extractListValue(text, usedKeys);
@@ -373,10 +404,11 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
   };
 
   /** Track whether list-mode rows are still yielding fresh values. */
+  const exhaustionLimit = metered ? LIST_EXHAUSTED_STREAK : LIST_EXHAUSTED_STREAK + 1;
   const recordListOutcome = (value: string) => {
     if (value === '') {
       exhaustedStreak++;
-      if (exhaustedStreak >= LIST_EXHAUSTED_STREAK) listExhausted = true;
+      if (exhaustedStreak >= exhaustionLimit) listExhausted = true;
     } else {
       exhaustedStreak = 0;
     }
@@ -427,22 +459,38 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
         if (text === null) break;
         await writeResults(batch, [text]);
       } else if (listMode) {
-        const text = await requestWithBudget(
-          opts,
-          buildListBatchPrompt(opts.template, batch.length, usedValues),
-          batchMaxTokens(batch.length),
-          state,
-          report,
-          batchValuesSchema(batch.length),
-        );
-        if (text === null) break;
+        let text: string | null = null;
+        let batchFailed = false;
+        try {
+          text = await requestWithBudget(
+            opts,
+            buildListBatchPrompt(opts.template, batch.length, usedValues),
+            batchMaxTokens(batch.length),
+            state,
+            report,
+            batchValuesSchema(batch.length),
+          );
+        } catch (err) {
+          // Unmetered models may reject a big batch (e.g. the 4k context of
+          // Qwen 0.5B); ask rows one at a time instead of failing the run.
+          if (metered) throw err;
+          batchFailed = true;
+          notes.push(
+            `Batch of ${batch.length} fell back to single rows — ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+        if (text === null && !batchFailed) break;
         // Whatever distinct values the response held fill the first rows;
         // rows it couldn't cover are asked for one at a time.
-        const fresh = parseListResponse(text, batch.length, usedKeys);
+        const fresh = batchFailed
+          ? []
+          : parseListResponse(text ?? '', batch.length, usedKeys);
         if (fresh.length) {
           exhaustedStreak = 0;
           await writeResults(batch.slice(0, fresh.length), fresh);
-        } else {
+        } else if (!batchFailed) {
           notes.push(
             `Batch of ${batch.length} fell back to single rows: the response held no usable values.`,
           );
@@ -461,44 +509,64 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
         }
         if (stopRun) break;
       } else {
-        const text = await requestWithBudget(
-          opts,
-          buildBatchPrompt(
-            opts.template,
-            batch.map((r) => r.values),
-            examples,
-          ),
-          batchMaxTokens(batch.length),
-          state,
-          report,
-          echoBatchSchema(batch.length, refs),
-        );
-        if (text === null) break;
-        // Outputs are matched to rows by their echoed inputs, never trusted
-        // positionally; rows the response couldn't cover are retried one at
-        // a time (costlier but immune to misalignment).
-        const aligned = parseEchoBatchResponse(
-          text,
-          batch.map((r) => r.values),
-          refs,
-        );
+        let text: string | null = null;
+        let batchFailed = false;
+        try {
+          text = await requestWithBudget(
+            opts,
+            buildBatchPrompt(
+              opts.template,
+              batch.map((r) => r.values),
+              examples,
+            ),
+            batchMaxTokens(batch.length),
+            state,
+            report,
+            echoBatchSchema(batch.length, refs),
+          );
+        } catch (err) {
+          // Unmetered models can overflow their context on a large batch;
+          // retry the rows individually instead of failing the whole run.
+          if (metered) throw err;
+          batchFailed = true;
+          notes.push(
+            `${batch.length} batched rows fell back to single rows — ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+        if (text === null && !batchFailed) break;
         const matchedRows: PendingRow[] = [];
         const matchedTexts: string[] = [];
         const unmatched: PendingRow[] = [];
-        batch.forEach((row, i) => {
-          const value = aligned[i];
-          if (typeof value === 'string') {
-            matchedRows.push(row);
-            matchedTexts.push(value);
-          } else {
-            unmatched.push(row);
-          }
-        });
-        if (matchedRows.length) await writeResults(matchedRows, matchedTexts);
-        if (unmatched.length) {
-          notes.push(
-            `${unmatched.length} of ${batch.length} batched rows fell back to single rows — the response couldn't be matched to them.`,
+        if (batchFailed) {
+          unmatched.push(...batch);
+        } else {
+          // Outputs are matched to rows by their echoed inputs, never trusted
+          // positionally; rows the response couldn't cover are retried one at
+          // a time (costlier but immune to misalignment).
+          const aligned = parseEchoBatchResponse(
+            text ?? '',
+            batch.map((r) => r.values),
+            refs,
           );
+          batch.forEach((row, i) => {
+            const value = aligned[i];
+            if (typeof value === 'string') {
+              matchedRows.push(row);
+              matchedTexts.push(value);
+            } else {
+              unmatched.push(row);
+            }
+          });
+          if (matchedRows.length) await writeResults(matchedRows, matchedTexts);
+        }
+        if (unmatched.length) {
+          if (!batchFailed) {
+            notes.push(
+              `${unmatched.length} of ${batch.length} batched rows fell back to single rows — the response couldn't be matched to them.`,
+            );
+          }
           let stopRun = false;
           for (const row of unmatched) {
             if (opts.shouldStop() || (metered && remaining(getBudget()) <= 0)) break;
@@ -520,11 +588,13 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
       }
       consecutiveFailures = 0;
     } catch (err) {
-      // A provider-availability 404 means the account's allow-list excludes
-      // every provider for the *selected* model — every request will 404, so
-      // burning three strikes (and budget) is pointless. Stop at once and
-      // surface the actionable "edit Allowed Providers" message.
-      if (err instanceof OpenRouterProviderError) {
+      // A provider-availability or data-policy 404 means every request for
+      // the selected model will fail the same way — burning three strikes
+      // (and budget) is pointless. Stop at once with the actionable fix.
+      if (
+        err instanceof OpenRouterProviderError ||
+        err instanceof OpenRouterDataPolicyError
+      ) {
         notes.push(err.message);
         return finish('provider-unavailable');
       }
@@ -543,7 +613,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
     if (listExhausted) break;
   }
 
-  if (opts.shouldStop()) return finish('cancelled');
+  if (opts.shouldStop() || opts.signal?.aborted) return finish('cancelled');
   if (metered && remaining(getBudget()) <= 0 && processed < target) {
     return finish('budget-exhausted');
   }

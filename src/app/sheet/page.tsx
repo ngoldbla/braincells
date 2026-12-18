@@ -204,12 +204,12 @@ function SheetView() {
         },
       });
       await setJobStatus(sheetId, config.column, jobStatusFor(result.reason));
+      const failed =
+        result.reason === 'too-many-failures' ||
+        result.reason === 'provider-unavailable' ||
+        (result.reason === 'complete' && result.generated === 0);
       setBanner({
-        kind:
-          result.reason === 'too-many-failures' ||
-          result.reason === 'provider-unavailable'
-            ? 'error'
-            : 'info',
+        kind: failed ? 'error' : 'info',
         text: describeResult(config.column, result),
       });
       if (result.notes.length > 0) console.warn('AI column notes:', result.notes);

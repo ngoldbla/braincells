@@ -24,13 +24,19 @@ export function describeResult(column: string, result: GenerateResult): string {
   const base = `AI column "${column}": ${result.generated} cell${
     result.generated === 1 ? '' : 's'
   } generated`;
+  // Surface why a run left rows blank or skipped them: hiding these notes in
+  // the console made partial results look like silent failures.
+  const withNotes = (summary: string) =>
+    result.notes.length ? `${summary} ${result.notes.join(' ')}` : summary;
   switch (result.reason) {
     case 'complete':
-      return `${base}.`;
+      return withNotes(`${base}.`);
     case 'cancelled':
-      return `${base} before you stopped it. Generate again to continue.`;
+      return withNotes(`${base} before you stopped it. Generate again to continue.`);
     case 'budget-exhausted':
-      return `${base}; today's free request budget is used up. Reopen this sheet after the budget resets and generation resumes on its own.`;
+      return withNotes(
+        `${base}; today's free request budget is used up. Reopen this sheet after the budget resets and generation resumes on its own.`,
+      );
     case 'too-many-failures':
       return `${base}, then stopped after repeated request failures. ${result.notes.at(-1) ?? ''}`;
     case 'provider-unavailable':

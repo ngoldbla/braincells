@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OpenRouterProviderError, OpenRouterRequestError } from '../openrouter/client';
+import {
+  OpenRouterDataPolicyError,
+  OpenRouterProviderError,
+  OpenRouterRequestError,
+} from '../openrouter/client';
 import { batchValuesSchema, echoBatchSchema, SINGLE_VALUE_SCHEMA } from './batch';
 import { batchMaxTokens, type GenerateOptions, generateColumn } from './generate';
 import type { CompletionProvider, CompletionRequest } from './provider';
@@ -248,8 +252,29 @@ describe('generateColumn', () => {
     );
     expect(result.generated).toBe(1);
     expect(cells).toEqual(['value', null, null]);
-    expect(calls).toBe(5); // 1 write + 2 bounded attempts for each blank row
+    expect(calls).toBe(7); // 1 write + 3 bounded attempts for each blank row
     expect(result.notes.join(' ')).toContain('blank');
+  });
+
+  it('raises temperature on list-mode duplicate retries until a fresh value appears', async () => {
+    existingValues = ['value'];
+    cells = [null];
+    const seen: { temperature?: number; topP?: number }[] = [];
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        provider: provider(async (req) => {
+          seen.push({ temperature: req.temperature, topP: req.topP });
+          return seen.length === 1 ? 'value' : 'fresh';
+        }),
+      }),
+    );
+    expect(result.generated).toBe(1);
+    expect(cells).toEqual(['fresh']);
+    expect(seen).toEqual([
+      { temperature: undefined, topP: undefined },
+      { temperature: 0.7, topP: 0.95 },
+    ]);
   });
 
   it('stops asking after consecutive rows yield no fresh value', async () => {
@@ -266,8 +291,9 @@ describe('generateColumn', () => {
     );
     expect(result.reason).toBe('complete');
     expect(cells).toEqual(['value', null, null, null, null, null]);
-    // Row 1 writes; rows 2–4 burn 2 attempts each; rows 5–6 are never asked.
-    expect(calls).toBe(7);
+    // Row 1 writes; unmetered models give four blank rows 3 attempts each;
+    // row 6 is never asked.
+    expect(calls).toBe(13);
     expect(result.notes.join(' ')).toContain('distinct');
   });
 
@@ -515,6 +541,46 @@ describe('generateColumn', () => {
     expect(cells).toEqual(['single', 'single', 'single']);
   });
 
+  it('falls back to single rows when an unmetered model rejects a batch (context overflow)', async () => {
+    inputs = { A: ['a', 'b', 'c'] };
+    const prompts: string[] = [];
+    const result = await generateColumn(
+      options({
+        template: 'Use {{A}}',
+        batchSize: 3,
+        provider: provider(async (req) => {
+          prompts.push(req.prompt);
+          if (prompts.length === 1) throw new Error('context window exceeded');
+          return 'single';
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(result.generated).toBe(3);
+    expect(cells).toEqual(['single', 'single', 'single']);
+    expect(result.notes.join(' ')).toContain('fell back to single rows');
+    expect(result.notes.join(' ')).toContain('context window exceeded');
+  });
+
+  it('falls back to single rows when an unmetered list batch errors', async () => {
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 3,
+        provider: provider(async () => {
+          calls++;
+          if (calls === 1) throw new Error('context window exceeded');
+          return `breed ${calls}`;
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(result.generated).toBe(3);
+    expect(cells).toEqual(['breed 2', 'breed 3', 'breed 4']);
+    expect(result.notes.join(' ')).toContain('fell back to single rows');
+  });
+
   it('falls back to single rows when a list batch holds no usable values', async () => {
     const prompts: string[] = [];
     let calls = 0;
@@ -586,6 +652,54 @@ describe('generateColumn', () => {
     expect(result.notes[0]).toContain('Allowed Providers');
   });
 
+  it('stops immediately with the privacy-settings fix when OpenRouter blocks free models by data policy', async () => {
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        provider: provider(async () => {
+          calls++;
+          throw new OpenRouterDataPolicyError(
+            'x/y:free',
+            'No endpoints found matching your data policy (Free model training)',
+          );
+        }, 'openrouter'),
+      }),
+    );
+    expect(result.reason).toBe('provider-unavailable');
+    expect(result.generated).toBe(0);
+    expect(calls).toBe(1);
+    expect(result.notes[0]).toContain('openrouter.ai/settings/privacy');
+  });
+
+  it('cancels cleanly when the model boot is aborted (Stop during download)', async () => {
+    const abort = new AbortController();
+    let completed = 0;
+    const result = await generateColumn(
+      options({
+        signal: abort.signal,
+        provider: {
+          kind: 'local',
+          prepare: async (_onProgress, signal) => {
+            await new Promise<void>((_, reject) => {
+              signal?.addEventListener('abort', () =>
+                reject(new DOMException('aborted', 'AbortError')),
+              );
+              abort.abort();
+            });
+          },
+          complete: async () => {
+            completed++;
+            return 'x';
+          },
+        },
+      }),
+    );
+    expect(result.reason).toBe('cancelled');
+    expect(result.generated).toBe(0);
+    expect(result.notes).toEqual([]);
+    expect(completed).toBe(0);
+  });
+
   it('does not retry non-transient statuses', async () => {
     vi.useFakeTimers();
     const run = generateColumn(
@@ -611,7 +725,7 @@ describe('generateColumn', () => {
         }),
       }),
     );
-    expect(result.reason).toBe('complete'); // stopped without generated work
+    expect(result.reason).toBe('cancelled'); // stopped without generated work
     expect(result.notes).toEqual([]);
   });
 });

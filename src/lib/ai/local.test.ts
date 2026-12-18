@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   completeLocally,
   f16FallbackModel,
+  formatLocalProgress,
   isLocalModel,
   LOCAL_MODELS,
   LOCAL_MODELS_F32,
+  type LocalCompletionRequest,
   localErrorMessage,
   localModeForAdapter,
   localModelsAvailable,
@@ -86,6 +88,44 @@ describe('f16FallbackModel', () => {
   });
 });
 
+describe('formatLocalProgress', () => {
+  it('shows MB and shard details while fetching weights', () => {
+    expect(
+      formatLocalProgress({
+        progress: 0.24,
+        text: 'Fetching param cache[1/8]: 65MB fetched. 24% completed, 80 secs elapsed. It can take a while when we first visit this page to populate the cache.',
+      }),
+    ).toBe('downloading on-device model — 65 MB (24%, part 1/8)');
+  });
+
+  it('distinguishes cached loads from downloads', () => {
+    expect(
+      formatLocalProgress({
+        progress: 0.5,
+        text: 'Loading model from cache[2/8]: 97MB loaded. 36% completed, 1 secs elapsed.',
+      }),
+    ).toBe('loading cached model — 97 MB (36%, part 2/8)');
+  });
+
+  it('describes shader compilation, readiness and fallback percentages', () => {
+    expect(
+      formatLocalProgress({
+        progress: 1,
+        text: 'Loading GPU shader modules[4/4]: 100% completed, 1 secs elapsed.',
+      }),
+    ).toBe('compiling on-device model for this GPU');
+    expect(
+      formatLocalProgress({ progress: 1, text: 'Finish loading on WebGPU - nvidia' }),
+    ).toBe('on-device model ready');
+    expect(formatLocalProgress({ progress: 0, text: 'Start to fetch params' })).toBe(
+      'starting on-device model download',
+    );
+    expect(formatLocalProgress({ progress: 0.42 })).toBe(
+      'preparing on-device model — 42%',
+    );
+  });
+});
+
 describe('localErrorMessage', () => {
   it('explains a WebGPU shader failure in plain language', () => {
     const msg = localErrorMessage(new Error("extension 'f16' is not allowed"));
@@ -97,6 +137,12 @@ describe('localErrorMessage', () => {
     expect(localErrorMessage(new Error('out of memory allocating buffer'))).toMatch(
       /ran out of GPU memory/,
     );
+  });
+
+  it('explains download/network failures and that cached parts are reused', () => {
+    const msg = localErrorMessage(new Error('Failed to fetch'));
+    expect(msg).toMatch(/Couldn't download the on-device model/);
+    expect(msg).toMatch(/stay cached/);
   });
 
   it('passes other errors through', () => {
@@ -138,11 +184,11 @@ describe('engine factory override', () => {
     expect(created).toBe(1);
   });
 
-  it('hands the response schema through to the engine', async () => {
-    const seen: (Record<string, unknown> | undefined)[] = [];
+  it('hands the response schema, token cap and sampling options through to the engine', async () => {
+    const seen: LocalCompletionRequest[] = [];
     globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async () => ({
-      complete: async ({ responseSchema }) => {
-        seen.push(responseSchema);
+      complete: async (req) => {
+        seen.push(req);
         return 'x';
       },
     });
@@ -151,8 +197,72 @@ describe('engine factory override', () => {
       system: 's',
       prompt: 'p',
       responseSchema: schema,
+      maxTokens: 1234,
+      temperature: 0.7,
+      topP: 0.95,
     });
-    expect(seen).toEqual([schema]);
+    expect(seen).toEqual([
+      {
+        system: 's',
+        prompt: 'p',
+        responseSchema: schema,
+        maxTokens: 1234,
+        temperature: 0.7,
+        topP: 0.95,
+      },
+    ]);
+  });
+
+  it('aborts waiting for a model boot promptly while the download keeps warming', async () => {
+    let created = 0;
+    let finishBoot: (() => void) | undefined;
+    let emitProgress: ((activity: string) => void) | undefined;
+    globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+      created++;
+      emitProgress = onProgress;
+      await new Promise<void>((resolve) => {
+        finishBoot = resolve;
+      });
+      return { complete: async () => 'ready' };
+    };
+    const abort = new AbortController();
+    const first = prepareLocalEngine('local/test-abort', () => {}, abort.signal);
+    abort.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+
+    // A later run reuses the same in-flight boot and receives its progress.
+    const seen: string[] = [];
+    const second = prepareLocalEngine('local/test-abort', (a) => seen.push(a));
+    emitProgress?.('downloading on-device model — 65 MB (24%, part 1/8)');
+    finishBoot?.();
+    await second;
+    expect(created).toBe(1);
+    expect(seen).toContain('downloading on-device model — 65 MB (24%, part 1/8)');
+  });
+
+  it('aborts an in-flight completion via the engine interrupt', async () => {
+    let interrupted = 0;
+    let started = false;
+    globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async () => ({
+      complete: async () => {
+        started = true;
+        return new Promise<string>(() => {});
+      },
+      interrupt: () => {
+        interrupted++;
+      },
+    });
+    const abort = new AbortController();
+    const pending = completeLocally('local/test-interrupt', {
+      system: 's',
+      prompt: 'p',
+      signal: abort.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toBe(true);
+    abort.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(interrupted).toBe(1);
   });
 
   it('a failed boot is retried instead of cached', async () => {

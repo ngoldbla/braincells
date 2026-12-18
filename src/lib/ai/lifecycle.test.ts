@@ -27,7 +27,7 @@ describe('describeResult', () => {
   });
 
   it('covers every stop reason with the cell count', () => {
-    expect(describeResult('col', result('complete'))).toBe(
+    expect(describeResult('col', result('complete'))).toContain(
       'AI column "col": 3 cells generated.',
     );
     expect(describeResult('col', result('cancelled'))).toContain('stopped it');
@@ -39,8 +39,32 @@ describe('describeResult', () => {
     expect(describeResult('col', result('provider-unavailable'))).toContain('last note');
   });
 
+  it('surfaces notes on completed runs so partial fills explain why rows are blank', () => {
+    expect(
+      describeResult('col', {
+        reason: 'complete',
+        generated: 1,
+        notes: ['The model stopped producing new distinct values.'],
+        promoted: false,
+      }),
+    ).toBe(
+      'AI column "col": 1 cell generated. The model stopped producing new distinct values.',
+    );
+  });
+
+  it('keeps the summary clean when there are no notes', () => {
+    expect(
+      describeResult('col', {
+        reason: 'complete',
+        generated: 3,
+        notes: [],
+        promoted: false,
+      }),
+    ).toBe('AI column "col": 3 cells generated.');
+  });
+
   it('uses the singular for one cell', () => {
-    expect(describeResult('col', result('complete', 1))).toBe(
+    expect(describeResult('col', result('complete', 1))).toContain(
       'AI column "col": 1 cell generated.',
     );
   });
