@@ -1207,6 +1207,13 @@ try {
   }
   ok('data-policy 404 stops at once with the privacy-settings fix');
   await context.unroute('https://openrouter.ai/**', dataPolicy);
+  // Once the account privacy setting is fixed, the banner's one-click retry
+  // finishes the parked column without re-entering the dialog.
+  await page.click('button:has-text("Generate again")');
+  await page.waitForSelector('text=AI column "policycol": 3 cells generated', {
+    timeout: 60000,
+  });
+  ok('Generate again finishes the column after the failure is fixed');
   await page.click('button:has-text("Dismiss")');
 } catch (e) {
   fail('OpenRouter data-policy failure path', e.message);

@@ -19,6 +19,19 @@ export function jobStatusFor(reason: StopReason): JobStatus {
   return 'stopped';
 }
 
+/**
+ * Whether the result banner should offer a one-click retry. Cancelled and
+ * failed runs stay parked until the user asks; budget-exhausted runs already
+ * resume on their own, and complete runs have nothing left to fill.
+ */
+export function isRetryableReason(reason: StopReason): boolean {
+  return (
+    reason === 'cancelled' ||
+    reason === 'too-many-failures' ||
+    reason === 'provider-unavailable'
+  );
+}
+
 /** One-line human summary of a finished run, shown in the banner. */
 export function describeResult(column: string, result: GenerateResult): string {
   const base = `AI column "${column}": ${result.generated} cell${

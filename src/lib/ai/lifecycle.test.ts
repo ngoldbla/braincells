@@ -3,6 +3,7 @@ import type { ColumnMeta, GenerationJob } from '../duckdb/types';
 import type { GenerateResult } from './generate';
 import {
   describeResult,
+  isRetryableReason,
   jobStatusFor,
   type ResumeDeps,
   resumeQueuedJobs,
@@ -150,6 +151,14 @@ describe('resumeQueuedJobs', () => {
     const paused = await resumeQueuedJobs('sheet', deps);
     expect(paused).toEqual([]);
     expect(deps.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a retry only for runs that wait on the user', async () => {
+    expect(isRetryableReason('cancelled')).toBe(true);
+    expect(isRetryableReason('too-many-failures')).toBe(true);
+    expect(isRetryableReason('provider-unavailable')).toBe(true);
+    expect(isRetryableReason('budget-exhausted')).toBe(false);
+    expect(isRetryableReason('complete')).toBe(false);
   });
 
   it('halts the pass when the user stops a resumed run', async () => {

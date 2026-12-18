@@ -10,7 +10,13 @@ import { PromptDialog } from '@/components/PromptDialog';
 import { getBudget, remaining } from '@/lib/ai/budget';
 import { isEndpointModel } from '@/lib/ai/endpoint';
 import { type GenerateProgress, generateColumn } from '@/lib/ai/generate';
-import { describeResult, jobStatusFor, resumeQueuedJobs } from '@/lib/ai/lifecycle';
+import {
+  describeResult,
+  isRetryableReason,
+  jobStatusFor,
+  type ResumeConfig,
+  resumeQueuedJobs,
+} from '@/lib/ai/lifecycle';
 import { isLocalModel } from '@/lib/ai/local';
 import { createProvider } from '@/lib/ai/provider';
 import { extractRefs } from '@/lib/ai/template';
@@ -56,9 +62,12 @@ function SheetView() {
   const [totalRows, setTotalRows] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [banner, setBanner] = useState<{ kind: 'error' | 'info'; text: string } | null>(
-    null,
-  );
+  const [banner, setBanner] = useState<{
+    kind: 'error' | 'info';
+    text: string;
+    /** Set when the run stopped on something the user can retry in place. */
+    retry?: ResumeConfig;
+  } | null>(null);
   const [dialog, setDialog] = useState<
     | { kind: 'rename-sheet' }
     | { kind: 'rename-column'; name: string }
@@ -150,6 +159,7 @@ function SheetView() {
       return;
     }
     setDialog(null);
+    setBanner(null);
     aiStopRef.current = false;
     lastGeneratedRef.current = 0;
     const abort = new AbortController();
@@ -211,6 +221,15 @@ function SheetView() {
       setBanner({
         kind: failed ? 'error' : 'info',
         text: describeResult(config.column, result),
+        retry: isRetryableReason(result.reason)
+          ? {
+              column: config.column,
+              template: config.template,
+              model: config.model,
+              batchSize: config.batchSize,
+              overwrite: false,
+            }
+          : undefined,
       });
       if (result.notes.length > 0) console.warn('AI column notes:', result.notes);
     } catch (err) {
@@ -394,12 +413,23 @@ function SheetView() {
           }`}
         >
           <span>{banner.text}</span>
-          <button
-            className="shrink-0 font-medium underline"
-            onClick={() => setBanner(null)}
-          >
-            Dismiss
-          </button>
+          <span className="flex shrink-0 items-center gap-3">
+            {banner.retry && (
+              <button
+                className="font-medium underline"
+                disabled={aiJob !== null}
+                onClick={() => {
+                  const retry = banner.retry;
+                  if (retry) void startGeneration({ ...retry, overwrite: false }, false);
+                }}
+              >
+                Generate again
+              </button>
+            )}
+            <button className="font-medium underline" onClick={() => setBanner(null)}>
+              Dismiss
+            </button>
+          </span>
         </p>
       )}
       <div className="relative z-0 min-h-0 flex-1 overflow-hidden">
