@@ -1,6 +1,6 @@
 {
   "name": "brain-cells",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "private": true,
   "description": "Free, open-source, local-first AI spreadsheet",
   "license": "Apache-2.0",
