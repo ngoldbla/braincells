@@ -10,10 +10,13 @@ export function Modal({
   title,
   children,
   onClose,
+  wide = false,
 }: {
   title: string;
   children: React.ReactNode;
   onClose: () => void;
+  /** Wider panel for long content such as prompt previews. */
+  wide?: boolean;
 }) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -66,7 +69,9 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="relative w-full max-w-md rounded-lg border border-hairline bg-canvas p-6 shadow-lg"
+        className={`relative max-h-[calc(100dvh-2rem)] w-full overflow-y-auto rounded-lg border border-hairline bg-canvas p-6 shadow-lg ${
+          wide ? 'max-w-2xl' : 'max-w-md'
+        }`}
       >
         <h2 id={titleId} className="text-base font-medium text-ink">
           {title}

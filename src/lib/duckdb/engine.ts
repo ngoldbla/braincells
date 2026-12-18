@@ -930,6 +930,37 @@ export async function updateColumnCells(
   return { promotedColumn };
 }
 
+/**
+ * Clear a set of row ranges in one column (Delete/Backspace on a grid
+ * selection). Ranges are [start, end) row-key intervals. One statement per
+ * column keeps clearing a whole selected column cheap even at 100k rows.
+ */
+export async function clearColumnRanges(
+  sheetId: string,
+  column: string,
+  ranges: [number, number][],
+): Promise<void> {
+  const normalized = ranges
+    .map(([start, end]) => [Math.max(0, Math.floor(start)), Math.floor(end)] as const)
+    .filter(([start, end]) => end > start);
+  if (!normalized.length) return;
+  const state = await getState();
+  const predicate = normalized
+    .map(
+      ([start, end]) => `(${ident(ROW_KEY)} >= ${start} AND ${ident(ROW_KEY)} < ${end})`,
+    )
+    .join(' OR ');
+  await serialized(async () => {
+    await state.conn.query(
+      `UPDATE ${ident(sheetTable(sheetId))}
+       SET ${ident(column)} = NULL
+       WHERE ${predicate}`,
+    );
+    await touchSheet(state.conn, sheetId);
+  });
+  await afterWrite(state);
+}
+
 /** Append `count` blank rows to the end of the sheet. */
 export async function appendRows(sheetId: string, count: number): Promise<void> {
   const state = await getState();
@@ -1229,6 +1260,61 @@ export async function setCellValidated(
     }
     // The UI tells the user this cell now "teaches future generations";
     // flush now and let failures propagate so that claim is honest.
+    await checkpointNow(state);
+  });
+}
+
+/**
+ * Validate/unvalidate a batch of rows in one column. Used by multi-cell
+ * paste: filling a range of an AI column by hand is the same ground truth
+ * as editing one cell, but must not flush the database once per cell.
+ */
+export async function setCellsValidated(
+  sheetId: string,
+  column: string,
+  rowIds: number[],
+  validated: boolean,
+): Promise<void> {
+  if (!rowIds.length) return;
+  const state = await getState();
+  const ids = rowIds.map((id) => Math.floor(id)).join(', ');
+  await serialized(async () => {
+    if (validated) {
+      await state.conn.query(
+        `INSERT OR REPLACE INTO _validations (sheet_id, column_name, row_id)
+         SELECT ${lit(sheetId)}, ${lit(column)}, unnest([${ids}])`,
+      );
+    } else {
+      await state.conn.query(
+        `DELETE FROM _validations
+         WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(column)}
+           AND row_id IN (${ids})`,
+      );
+    }
+    await checkpointNow(state);
+  });
+}
+
+/** Drop validations in cleared row ranges of one column (grid Delete). */
+export async function clearValidationRanges(
+  sheetId: string,
+  column: string,
+  ranges: [number, number][],
+): Promise<void> {
+  const normalized = ranges
+    .map(([start, end]) => [Math.max(0, Math.floor(start)), Math.floor(end)] as const)
+    .filter(([start, end]) => end > start);
+  if (!normalized.length) return;
+  const state = await getState();
+  const predicate = normalized
+    .map(([start, end]) => `(row_id >= ${start} AND row_id < ${end})`)
+    .join(' OR ');
+  await serialized(async () => {
+    await state.conn.query(
+      `DELETE FROM _validations
+       WHERE sheet_id = ${lit(sheetId)} AND column_name = ${lit(column)}
+         AND (${predicate})`,
+    );
     await checkpointNow(state);
   });
 }

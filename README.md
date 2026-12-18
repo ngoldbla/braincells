@@ -34,29 +34,39 @@ every PR:
   [WebLLM](https://github.com/mlc-ai/web-llm) — Qwen 2.5 0.5B, Qwen 2.5 1.5B,
   SmolLM2 1.7B — with no OpenRouter account, no request budget, and no sheet
   data leaving the device. The weights download once (0.5–1.8 GB, from
-  Hugging Face's CDN) and are cached by the browser.
+  Hugging Face's CDN) and are cached by the browser. Adapters without
+  `shader-f16` automatically get a 32-bit compatibility model instead of
+  failing on a shader compile.
 - **Local server models (zero-key)**: run an OpenAI-compatible server on
-  your machine — llama.cpp's `llama-server`, LM Studio, or Ollama — and the
-  model picker detects it at `http://localhost:8080/v1` and lists whatever
-  it has loaded. This unlocks models the browser runtime can't execute,
-  like the 1-bit/ternary [Bonsai](https://github.com/PrismML-Eng/Bonsai-demo)
-  family (`llama-server -hf prism-ml/Bonsai-4B-gguf:Q1_0`), which fits
-  27B-class models into laptop memory. Free, unmetered, fully local.
-  (The 1-bit `Q1_0` quants run on stock llama.cpp; the ternary `Q2_0`
-  g128 files need [PrismML's fork](https://github.com/PrismML-Eng/Bonsai-demo).)
+  your machine — llama.cpp's `llama-server`, LM Studio, or Ollama — configure
+  its URL (and optional API key) in the AI column dialog under *Local server*,
+  and the model picker lists whatever it has loaded. It defaults to
+  `http://localhost:8080/v1`; Ollama typically lives at
+  `http://localhost:11434/v1`. This unlocks models the browser runtime can't
+  execute, like the 1-bit/ternary
+  [Bonsai](https://github.com/PrismML-Eng/Bonsai-demo) family
+  (`llama-server -hf prism-ml/Bonsai-4B-gguf:Q1_0`), which fits 27B-class
+  models into laptop memory. Free, unmetered, fully local. (The 1-bit `Q1_0`
+  quants run on stock llama.cpp; the ternary `Q2_0` g128 files need
+  [PrismML's fork](https://github.com/PrismML-Eng/Bonsai-demo).)
 - **Validate to teach**: right-click a generated cell to mark it as correct
   (or just fix it by hand — an edit in an AI column counts as validation).
   Validated cells are tinted green, are never regenerated, and ride along as
   few-shot examples in every later prompt for that column, steering the model
-  toward the answers you approved.
+  toward the answers you approved. Right-click → *View prompt…* shows the
+  exact system and user prompt that applies to a cell, including those
+  few-shot examples, without guessing.
 - **Import** CSV, TSV, XLSX (every worksheet), and Parquet files by
   drag-and-drop or file picker, parsed entirely client-side (DuckDB for
-  CSV/TSV/Parquet, SheetJS for XLSX). Blank sheets can be created from
-  scratch.
+  CSV/TSV/Parquet, SheetJS for XLSX). You can also **paste a table** copied
+  from a spreadsheet or web page and name the new sheet. Imports open
+  directly in the grid, and blank sheets can be created from scratch.
 - **Edit** in a virtualized canvas grid
   ([Glide Data Grid](docs/decisions/0001-grid.md)) that stays responsive on
-  100,000-row sheets: edit cells, add and rename and delete columns, resize
-  columns (widths persist), append rows.
+  100,000-row sheets: edit cells, paste multi-cell ranges (auto-adding the
+  columns/rows needed), copy selections, clear selected cells with
+  Delete/Backspace, add and rename and delete columns, resize columns (widths
+  persist), append rows.
 - **Persist** across browser restarts: the whole database is a single DuckDB
   file in OPFS. If OPFS is unavailable (some private-browsing modes), the app
   falls back to in-memory and tells you your data won't survive the tab.
@@ -81,9 +91,8 @@ every PR:
 Brain Cells is still early:
 
 - **On-device without WebGPU**: the zero-key mode needs a WebGPU browser;
-  there's no transformers.js CPU fallback yet for machines without one.
-- **Prompt inspection**: seeing the exact prompt (instruction plus few-shot
-  examples) that produced a given cell.
+  there's no transformers.js CPU fallback yet for machines without one (WebGPU
+  without `shader-f16` does get the 32-bit compatibility model).
 - **Cross-device sync**: jobs and validations resume on the same browser, or
   on another machine via a backup zip — there's no live sync.
 

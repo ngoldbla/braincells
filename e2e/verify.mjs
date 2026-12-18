@@ -65,10 +65,13 @@ const bigCsv = path.join(tmp, 'big.csv');
 }
 
 // --- static server ----------------------------------------------------------
-const server = spawn('npx', ['serve', OUT, '-l', String(PORT)], {
-  cwd: ROOT,
-  stdio: 'ignore',
-});
+// Run the local `serve` package directly instead of through `npx`: the npx
+// shim is `npx.cmd` on Windows, which `spawn` cannot execute.
+const served = spawn(
+  process.execPath,
+  [path.join(ROOT, 'node_modules', 'serve', 'build', 'main.js'), OUT, '-l', String(PORT)],
+  { cwd: ROOT, stdio: 'ignore' },
+);
 await new Promise((resolve, reject) => {
   const started = Date.now();
   const poll = async () => {
@@ -97,6 +100,7 @@ const browser = await chromium.launch({
   executablePath: process.env.E2E_CHROMIUM || undefined,
 });
 const context = await browser.newContext();
+await context.grantPermissions(['clipboard-read', 'clipboard-write']);
 const page = await context.newPage();
 page.on('pageerror', (e) => console.log('  [pageerror]', e.message.slice(0, 200)));
 
@@ -140,20 +144,22 @@ try {
   fail('home page load', e.message);
 }
 
-// 2. 100k-row CSV import
+// 2. 100k-row CSV import — and it opens the new sheet directly instead of
+// leaving the user on the home page (where the sheet list is below the fold).
 try {
   await page.locator('input[type=file][accept*=".csv"]').setInputFiles(bigCsv);
+  await page.waitForSelector('canvas', { timeout: 120000 });
   await page.waitForSelector('text=100,000 rows', { timeout: 120000 });
-  ok('imported a 100k-row CSV entirely client-side');
+  if (!page.url().includes('/sheet/'))
+    throw new Error(`did not open sheet: ${page.url()}`);
+  ok('imported a 100k-row CSV entirely client-side and opened the sheet');
 } catch (e) {
   fail('100k CSV import', e.message);
 }
 
-// 3. Grid: open, deep scroll, edit a cell
+// 3. Grid: deep scroll, edit a cell
 let canvasBox = null;
 try {
-  await page.click('a:has-text("big")');
-  await page.waitForSelector('canvas', { timeout: 30000 });
   await page.waitForTimeout(1500);
   canvasBox = await page.locator('canvas').first().boundingBox();
   ok('sheet page opens and the grid canvas renders');
@@ -275,16 +281,9 @@ try {
   fail('backup/restore', e.message);
 }
 
-// 7. Import the other formats: Parquet and XLSX round-trip, plus TSV
+// 7. Import the other formats: Parquet and XLSX round-trip, plus TSV. Each
+// import now navigates straight into the new sheet.
 try {
-  const sheetCount = (n) =>
-    page.waitForFunction(
-      (expected) =>
-        (document.body.innerText.match(/100,000 rows/g) ?? []).length === expected,
-      n,
-      { timeout: 180000 },
-    );
-
   await page.click('a:has-text("big")');
   await page.waitForSelector('canvas', { timeout: 30000 });
   await page.waitForTimeout(1000);
@@ -297,25 +296,95 @@ try {
     saved[fmt] = path.join(tmp, `roundtrip.${fmt}`);
     await download.saveAs(saved[fmt]);
   }
-  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
-  await page.waitForSelector('text=100,000 rows', { timeout: 60000 });
 
-  const importInput = page.locator('input[type=file][accept*=".csv"]');
-  await importInput.setInputFiles(saved.parquet);
-  await sheetCount(2);
+  const importAndCheck = async (file, expectedRows) => {
+    await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('text=100,000 rows', { timeout: 60000 });
+    await page.locator('input[type=file][accept*=".csv"]').setInputFiles(file);
+    await page.waitForSelector('canvas', { timeout: 180000 });
+    await page.waitForSelector(`text=${expectedRows} rows`, { timeout: 180000 });
+    if (!page.url().includes('/sheet/')) {
+      throw new Error(`import did not open the sheet: ${page.url()}`);
+    }
+  };
+
+  await importAndCheck(saved.parquet, '100,000');
   ok('Parquet import round-trips with all 100k rows');
 
-  await importInput.setInputFiles(saved.xlsx);
-  await sheetCount(3);
+  await importAndCheck(saved.xlsx, '100,000');
   ok('XLSX import round-trips with all 100k rows');
 
   const tsv = path.join(tmp, 'tiny.tsv');
   fs.writeFileSync(tsv, 'col_a\tcol_b\nx\t1\ny\t2\nz\t3\n');
-  await importInput.setInputFiles(tsv);
-  await page.waitForSelector('text=3 rows', { timeout: 60000 });
+  await importAndCheck(tsv, '3');
   ok('TSV import parses tab-delimited data');
 } catch (e) {
   fail('format imports', e.message);
+}
+
+// 7b. Paste-to-import, multi-cell grid paste (auto-growing rows/columns),
+// and Delete clearing cells. These are the spreadsheet basics a visitor
+// tries first.
+try {
+  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+  await page.waitForSelector('text=100,000 rows', { timeout: 60000 });
+  await page.click('button:has-text("Paste a table")');
+  await page.fill('input[type="text"]', 'pasted');
+  await page.fill('textarea', 'k\tv\na\t1\nb\t2');
+  await page.click('button:has-text("Import table")');
+  await page.waitForSelector('canvas', { timeout: 60000 });
+  await page.waitForSelector('text=2 rows', { timeout: 60000 });
+  if (!page.url().includes('/sheet/')) throw new Error('paste-import did not open sheet');
+  ok('paste-to-import created a sheet from a pasted TSV table and opened it');
+
+  // 3x2 paste from B2 must add a column and two rows, and split cells.
+  const box = await page.locator('canvas').first().boundingBox();
+  await page.mouse.click(box.x + 32 + 1 * 160 + 80, box.y + 36 + 1 * 34 + 17);
+  await page.waitForTimeout(200);
+  await page.evaluate(() => navigator.clipboard.writeText('x1\ty1\nx2\ty2\nx3\ty3'));
+  await page.keyboard.press('Control+V');
+  await page.waitForFunction(
+    () => (document.querySelector('header')?.innerText ?? '').includes('4 rows'),
+    undefined,
+    { timeout: 30000 },
+  );
+  const [pasteDl] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    page.click('button:has-text("csv")'),
+  ]);
+  const pasteCsv = fs.readFileSync(await pasteDl.path(), 'utf8');
+  for (const line of ['k,v,A', 'a,1,', 'b,x1,y1', ',x2,y2', ',x3,y3']) {
+    if (
+      !pasteCsv
+        .split('\n')
+        .some((l) => l.trimEnd() === line || l.trimEnd().startsWith(`${line},`))
+    ) {
+      throw new Error(`pasted CSV missing row "${line}":\n${pasteCsv.slice(0, 300)}`);
+    }
+  }
+  if (pasteCsv.includes('"x1\ty1')) throw new Error('TSV paste stayed in one cell');
+  ok('grid paste splits cells and auto-adds missing columns and rows');
+
+  // Delete clears the selected cell and persists.
+  await page.keyboard.press('Escape');
+  await page.click('button:has-text("Dismiss")').catch(() => {});
+  await page.waitForTimeout(200);
+  const box2 = await page.locator('canvas').first().boundingBox();
+  await page.mouse.click(box2.x + 32 + 0 * 160 + 80, box2.y + 36 + 1 * 34 + 17);
+  await page.waitForTimeout(200);
+  await page.keyboard.press('Delete');
+  await page.waitForTimeout(1200);
+  const [delDl] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    page.click('button:has-text("csv")'),
+  ]);
+  const delCsv = fs.readFileSync(await delDl.path(), 'utf8');
+  if (!delCsv.split('\n').some((l) => l.trimEnd() === ',x1,y1')) {
+    throw new Error(`Delete did not clear cell A2:\n${delCsv.slice(0, 300)}`);
+  }
+  ok('Delete key clears the selected cell');
+} catch (e) {
+  fail('paste-import / grid paste / delete', e.message);
 }
 
 // 8. OpenRouter PKCE round-trip, fully mocked
@@ -323,6 +392,10 @@ try {
 // validate-to-teach check asserts few-shot examples appear in the prompt.
 const capturedPrompts = [];
 try {
+  await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+  await page.waitForSelector('button:has-text("Connect OpenRouter")', {
+    timeout: 60000,
+  });
   let sawChallenge = null;
   await context.route('https://openrouter.ai/**', async (route) => {
     const url = new URL(route.request().url());
@@ -423,6 +496,11 @@ try {
   await page.waitForSelector('canvas', { timeout: 30000 });
   await page.click('button:has-text("AI column")');
   await page.fill('input[placeholder="sentiment"]', 'echo');
+  // Click-to-insert reference chips replace typing {{col_a}} by hand.
+  await page.click('button:has-text("{{col_a}}")');
+  if ((await page.locator('textarea').inputValue()) !== '{{col_a}}') {
+    throw new Error('reference chip did not insert {{col_a}}');
+  }
   await page.fill('textarea', 'Echo the value of {{col_a}}.');
   await page.selectOption('select[aria-label="Model"]', 'mock/mock-model:free');
   await page.click('button:has-text("Create & generate")');
@@ -484,6 +562,27 @@ try {
   await page.waitForSelector('text=Marked as correct', { timeout: 15000 });
   ok('cell context menu marks a generated cell as a correct example');
   await page.click('button:has-text("Dismiss")');
+
+  // Prompt inspection: right-click an AI cell → View prompt shows the
+  // instruction, that row's substituted values, and validated examples.
+  box = await freshBox();
+  await page.mouse.click(colX(box, 2), rowY(box, 0), { button: 'right' });
+  await page.click('button:has-text("View prompt")');
+  await page.waitForSelector('text=User prompt', { timeout: 15000 });
+  const promptDialogText = await page.locator('[role="dialog"]').innerText();
+  for (const expected of [
+    'The user marked these outputs as correct',
+    'MANUAL_TRUTH',
+    'Echo the value of x.',
+  ]) {
+    if (!promptDialogText.includes(expected)) {
+      throw new Error(
+        `prompt dialog missing "${expected}": ${promptDialogText.slice(0, 300)}`,
+      );
+    }
+  }
+  ok('AI cell context menu shows the exact prompt including row values and examples');
+  await page.click('[role="dialog"] button:has-text("Close")');
 
   // Regenerate the whole column with overwrite: the two validated cells
   // must be skipped, and the prompt must carry them as few-shot examples.
@@ -593,7 +692,9 @@ try {
   // the batched prompt against the stubbed engine.
   await page.selectOption('label:has-text("Rows per request") select', '20');
   await page.click('button:has-text("Create & generate")');
-  await page.waitForSelector('text=3 cells generated', { timeout: 60000 });
+  await page.waitForSelector('text=AI column "ondevice": 3 cells generated', {
+    timeout: 60000,
+  });
   ok('on-device model generated all cells with no key');
 
   if (capturedPrompts.length !== promptsBefore) {
@@ -680,7 +781,9 @@ try {
     page.evaluate(() => globalThis.__E2E_RELEASE_LOCAL?.()).catch(() => {});
   }, 250);
   try {
-    await page.waitForSelector('text=3 cells generated', { timeout: 60000 });
+    await page.waitForSelector('text=AI column "streamcol": 3 cells generated', {
+      timeout: 60000,
+    });
   } finally {
     clearInterval(releaseLoop);
   }
@@ -716,9 +819,12 @@ try {
   await p.goto(`${BASE}/`, { waitUntil: 'networkidle' });
   await p.waitForSelector('text=No sheets yet', { timeout: 60000 });
   await p.click('button:has-text("New blank sheet")');
-  await p.click('a:has-text("Untitled sheet")');
   await p.waitForSelector('canvas', { timeout: 30000 });
+  if (!p.url().includes('/sheet/')) {
+    throw new Error(`New blank sheet did not open the sheet: ${p.url()}`);
+  }
   await p.waitForTimeout(1000);
+  ok('New blank sheet opens the new sheet directly (no dead-end home click)');
 
   await p.click('button:has-text("AI column")');
   await p.fill('input[placeholder="sentiment"]', 'Cities');
@@ -736,9 +842,13 @@ try {
   await p.waitForTimeout(500);
 
   // The pristine sheet's empty column A was renamed, not supplemented: the
-  // dialog's column list must read Cities, B, C — no fourth column.
+  // dialog's insertable chips must be Cities, B, C — no fourth column.
   await p.click('button:has-text("AI column")');
-  await p.waitForSelector('text=Available: Cities, B, C', { timeout: 10000 });
+  await p.waitForSelector('button[title^="Insert {{"]', { timeout: 10000 });
+  const chips = await p.locator('button[title^="Insert {{"]').allInnerTexts();
+  if (chips.join(',') !== '{{Cities}},{{B}},{{C}}') {
+    throw new Error(`unexpected column chips: ${chips.join(',')}`);
+  }
   ok('first AI column on a blank sheet reuses the empty first column');
 
   // A second AI column really is appended: Cities2 becomes the 4th 160px
@@ -766,6 +876,144 @@ try {
   await phone.close();
 } catch (e) {
   fail('phone-width column reveal', e.message);
+}
+
+// 12d. Local OpenAI-compatible server: custom URL (Ollama's 11434 rather
+// than the old hardcoded 8080), optional bearer key, and generation through
+// the configured endpoint. Mocked at the network layer so no server is needed.
+try {
+  let endpointAuth = null;
+  let endpointCompletions = 0;
+  const endpointHandler = async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === 'OPTIONS') {
+      return route.fulfill({
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        },
+      });
+    }
+    endpointAuth = req.headers().authorization ?? endpointAuth;
+    if (url.pathname.endsWith('/models')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({ data: [{ id: 'mock-local' }] }),
+      });
+    }
+    if (url.pathname.endsWith('/chat/completions')) {
+      endpointCompletions++;
+      const body = req.postDataJSON();
+      const userMsg =
+        [...(body.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ??
+        '';
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({
+          choices: [{ message: { content: `edge:${userMsg}` } }],
+        }),
+      });
+    }
+    return route.fulfill({ status: 404, body: 'unmocked' });
+  };
+  await context.route('http://localhost:11434/**', endpointHandler);
+
+  await page.click('button:has-text("AI column")');
+  await page.fill('input[placeholder="sentiment"]', 'edgecol');
+  await page.fill('textarea', 'Echo {{col_a}} via server.');
+  await page.click('summary:has-text("Local server")');
+
+  // Remote hosts must be rejected before any request is made (CSP policy).
+  await page.fill('input[aria-label="Local server URL"]', 'http://api.example.com/v1');
+  await page.click('button:has-text("Save & check server")');
+  await page.waitForSelector('text=Only local servers', { timeout: 10000 });
+  ok('local server settings reject non-localhost URLs');
+
+  await page.fill('input[aria-label="Local server URL"]', 'http://localhost:11434/v1/');
+  await page.fill('input[aria-label="Local server API key"]', 'e2e-local-secret');
+  await page.click('button:has-text("Save & check server")');
+  await page.waitForSelector('text=Connected — found 1 model', { timeout: 10000 });
+  const chosenModel = await page.locator('select[aria-label="Model"]').inputValue();
+  if (chosenModel !== 'endpoint/mock-local') {
+    throw new Error(`endpoint model not selected: ${chosenModel}`);
+  }
+  if (endpointAuth !== 'Bearer e2e-local-secret') {
+    throw new Error(`missing bearer key on probe: ${endpointAuth}`);
+  }
+  ok('custom local server URL + bearer key probe adds and selects its model');
+
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=AI column "edgecol": 3 cells generated', {
+    timeout: 60000,
+  });
+  if (endpointCompletions < 3) {
+    throw new Error(`expected per-row completions, saw ${endpointCompletions}`);
+  }
+  if (endpointAuth !== 'Bearer e2e-local-secret') {
+    throw new Error(`missing bearer key on completion: ${endpointAuth}`);
+  }
+  const [edgeDl] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    page.click('button:has-text("csv")'),
+  ]);
+  const edgeCsv = fs.readFileSync(await edgeDl.path(), 'utf8');
+  for (const expected of [
+    'edge:Echo x via server.',
+    'edge:Echo y via server.',
+    'edge:Echo z via server.',
+  ]) {
+    if (!edgeCsv.includes(expected)) {
+      throw new Error(`endpoint CSV missing "${expected}"`);
+    }
+  }
+  ok('local server model generated every row with the configured auth header');
+  await context.unroute('http://localhost:11434/**', endpointHandler);
+} catch (e) {
+  fail('local server endpoint configuration', e.message);
+}
+
+// 12e. A WebGPU adapter without shader-f16 should be offered the 32-bit
+// compatibility model up front instead of failing on a q4f16 shader compile.
+try {
+  const compat = await browser.newContext({
+    viewport: { width: 1280, height: 850 },
+  });
+  const cp = await compat.newPage();
+  await cp.addInitScript(() => {
+    globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+    Object.defineProperty(navigator, 'gpu', {
+      configurable: true,
+      value: {
+        requestAdapter: async () => ({ features: { has: () => false } }),
+      },
+    });
+  });
+  await cp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+  await cp.waitForSelector('text=No sheets yet', { timeout: 60000 });
+  await cp.click('button:has-text("Paste a table")');
+  await cp.fill('input[type="text"]', 'compat');
+  await cp.fill('textarea', 'name\nalice');
+  await cp.click('button:has-text("Import table")');
+  await cp.waitForSelector('canvas', { timeout: 60000 });
+  await cp.click('button:has-text("AI column")');
+  await cp.waitForSelector('text=compatibility model is selected', {
+    timeout: 12000,
+  });
+  const compatModel = await cp.locator('select[aria-label="Model"]').inputValue();
+  if (compatModel !== 'local/Qwen2.5-0.5B-Instruct-q4f32_1-MLC') {
+    throw new Error(`expected compatibility model, got ${compatModel}`);
+  }
+  ok('WebGPU without shader-f16 offers the q4f32 compatibility model');
+  await compat.close();
+} catch (e) {
+  fail('WebGPU compatibility detection', e.message);
 }
 
 // 13. Failure path: an invalid restore zip surfaces an error and leaves the
@@ -843,7 +1091,7 @@ try {
 
 // --- teardown & summary -----------------------------------------------------
 await browser.close();
-server.kill();
+served.kill();
 fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log('\n===== SUMMARY =====');

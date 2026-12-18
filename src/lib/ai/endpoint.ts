@@ -16,6 +16,7 @@ export const ENDPOINT_MODEL_PREFIX = 'endpoint/';
 export const DEFAULT_ENDPOINT_URL = 'http://localhost:8080/v1';
 
 const ENDPOINT_URL_KEY = 'braincells.ai.endpointUrl';
+const ENDPOINT_KEY_KEY = 'braincells.ai.endpointKey';
 
 /** The command that serves the recommended Bonsai model, shown as a hint.
  * The :Q1_0 tag selects the 1-bit quant, which stock llama.cpp supports
@@ -41,15 +42,64 @@ export function getEndpointUrl(): string {
   }
 }
 
+/**
+ * Validate and normalize a server URL. The app's CSP only permits
+ * http://localhost and http://127.0.0.1, so reject anything else up front
+ * instead of letting fetch fail with an opaque CSP/network error.
+ */
+export function normalizeEndpointUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) throw new Error('Enter a local server URL.');
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error('Enter a full URL, e.g. http://localhost:8080/v1');
+  }
+  if (url.protocol !== 'http:') {
+    throw new Error('Local server URL must start with http://');
+  }
+  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+    throw new Error(
+      'Only local servers on localhost or 127.0.0.1 are allowed — remote endpoints are blocked by this app.',
+    );
+  }
+  return trimmed;
+}
+
 export function setEndpointUrl(url: string): void {
   try {
-    const trimmed = url.trim().replace(/\/+$/, '');
-    if (trimmed === '' || trimmed === DEFAULT_ENDPOINT_URL) {
+    const normalized = normalizeEndpointUrl(url);
+    if (normalized === DEFAULT_ENDPOINT_URL) {
       localStorage.removeItem(ENDPOINT_URL_KEY);
     } else {
-      localStorage.setItem(ENDPOINT_URL_KEY, trimmed);
+      localStorage.setItem(ENDPOINT_URL_KEY, normalized);
     }
   } catch {}
+}
+
+/** Optional bearer token for local servers that require one (e.g. llama.cpp --api-key). */
+export function getEndpointKey(): string | null {
+  try {
+    return localStorage.getItem(ENDPOINT_KEY_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setEndpointKey(key: string | null): void {
+  try {
+    const trimmed = key?.trim() ?? '';
+    if (trimmed === '') localStorage.removeItem(ENDPOINT_KEY_KEY);
+    else localStorage.setItem(ENDPOINT_KEY_KEY, trimmed);
+  } catch {}
+}
+
+/** Extra headers for local-server requests (Authorization only when set). */
+export function endpointHeaders(
+  apiKey: string | null = getEndpointKey(),
+): Record<string, string> {
+  return apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
 }
 
 /**
@@ -59,8 +109,10 @@ export function setEndpointUrl(url: string): void {
 export async function listEndpointModels(
   baseUrl: string = getEndpointUrl(),
   fetchFn: typeof fetch = fetch,
+  apiKey: string | null = getEndpointKey(),
 ): Promise<string[]> {
   const res = await fetchFn(`${baseUrl}/models`, {
+    headers: endpointHeaders(apiKey),
     signal:
       typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(2_000) : undefined,
   });
@@ -97,10 +149,11 @@ export async function completeViaEndpoint(
   req: EndpointCompletionRequest,
   baseUrl: string = getEndpointUrl(),
   fetchFn: typeof fetch = fetch,
+  apiKey: string | null = getEndpointKey(),
 ): Promise<string> {
   const res = await fetchFn(`${baseUrl}/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...endpointHeaders(apiKey) },
     signal: req.signal,
     body: JSON.stringify({
       model: endpointModelId(model),

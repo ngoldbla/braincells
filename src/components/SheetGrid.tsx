@@ -15,11 +15,17 @@ import {
 import '@glideapps/glide-data-grid/dist/index.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  addColumn,
+  appendRows,
+  clearColumnRanges,
+  clearValidationRanges,
   getRows,
   getValidatedRowIds,
+  setCellsValidated,
   setCellValidated,
   setColumnWidth,
   updateCell,
+  updateColumnCells,
 } from '@/lib/duckdb/engine';
 import type { CellValue, ColumnInfo, ColumnMeta, RowPage } from '@/lib/duckdb/types';
 
@@ -116,6 +122,8 @@ export function SheetGrid({
   onRenameColumn,
   onDropColumn,
   onConfigureAI,
+  onViewPrompt,
+  onSheetMutated,
   onError,
   onNotice,
 }: {
@@ -134,6 +142,11 @@ export function SheetGrid({
   onDropColumn: (name: string) => void;
   /** Open the AI column dialog for this column. */
   onConfigureAI: (name: string) => void;
+  /** Show the exact prompt that applies to an AI-column cell. */
+  onViewPrompt?: (column: string, rowId: number) => void;
+  /** Re-read sheet metadata after grid-driven writes (paste / clear) that
+   * may have added columns or rows. */
+  onSheetMutated?: () => void | Promise<void>;
   /** A cell edit failed to persist; the grid has rolled the cell back. */
   onError: (message: string) => void;
   /** Non-error information, e.g. a column being converted to text. */
@@ -354,6 +367,254 @@ export function SheetGrid({
     [],
   );
 
+  const setLocalValidationMany = useCallback(
+    (column: string, rowIds: number[], validated: boolean) => {
+      if (!rowIds.length) return;
+      setValidations((prev) => {
+        const next = new Map(prev);
+        const set = new Set(next.get(column) ?? []);
+        for (const rowId of rowIds) {
+          if (validated) set.add(rowId);
+          else set.delete(rowId);
+        }
+        next.set(column, set);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const removeLocalValidationsInRanges = useCallback(
+    (column: string, ranges: [number, number][]) => {
+      if (!ranges.length) return;
+      setValidations((prev) => {
+        const existing = prev.get(column);
+        if (!existing?.size) return prev;
+        const next = new Map(prev);
+        const set = new Set(existing);
+        for (const rowId of set) {
+          if (ranges.some(([start, end]) => rowId >= start && rowId < end)) {
+            set.delete(rowId);
+          }
+        }
+        next.set(column, set);
+        return next;
+      });
+    },
+    [],
+  );
+
+  /** Apply values to the in-memory page cache so a paste/clear repaints at
+   * once, before the parent's schema refresh refetches the visible pages. */
+  const patchCachedCells = useCallback(
+    (cells: { columnIndex: number; rowIndex: number; value: CellValue }[]) => {
+      const damage: Item[] = [];
+      for (const { columnIndex, rowIndex, value } of cells) {
+        const page = pagesRef.current.get(Math.floor(rowIndex / PAGE_SIZE));
+        const offset = rowIndex % PAGE_SIZE;
+        const row = page?.rows[offset];
+        if (!page || !row || columnIndex >= row.length) continue;
+        row[columnIndex] = value;
+        damage.push([columnIndex, rowIndex]);
+      }
+      if (damage.length) {
+        gridRef.current?.updateCells(damage.map((cell) => ({ cell })));
+      }
+    },
+    [],
+  );
+
+  /** Multi-cell clipboard paste (TSV/CSV from a spreadsheet or table).
+   * Glide's built-in paste drops into existing cells only and doesn't grow
+   * the sheet, so we apply it ourselves: auto-add missing columns/rows,
+   * write each column in one statement, and validate pasted AI cells. */
+  const handlePaste = useCallback(
+    (target: Item, values: readonly (readonly string[])[]): boolean => {
+      void (async () => {
+        try {
+          const parsedRows = values.map((row) => [...row]);
+          while (
+            parsedRows.length > 1 &&
+            parsedRows[parsedRows.length - 1]?.every((v) => v === '')
+          ) {
+            parsedRows.pop();
+          }
+          const [startCol, startRow] = target;
+          if (startCol < 0 || startRow < 0 || parsedRows.length === 0) return;
+          const width = parsedRows.reduce((max, row) => Math.max(max, row.length), 0);
+          if (width === 0) return;
+
+          const columnNames = columns.map((c) => c.name);
+          while (columnNames.length < startCol + width) {
+            columnNames.push(await addColumn(sheetId));
+          }
+          if (startRow + parsedRows.length > totalRows) {
+            await appendRows(sheetId, startRow + parsedRows.length - totalRows);
+          }
+
+          const updatesByColumn = new Map<
+            number,
+            { rowId: number; value: string | null }[]
+          >();
+          const cacheCells: {
+            columnIndex: number;
+            rowIndex: number;
+            value: CellValue;
+          }[] = [];
+          parsedRows.forEach((row, r) => {
+            for (let c = 0; c < row.length; c++) {
+              const columnIndex = startCol + c;
+              const rowIndex = startRow + r;
+              const raw = row[c] ?? '';
+              const value = raw === '' ? null : raw;
+              const list = updatesByColumn.get(columnIndex) ?? [];
+              list.push({ rowId: rowIndex, value });
+              updatesByColumn.set(columnIndex, list);
+              cacheCells.push({ columnIndex, rowIndex, value });
+            }
+          });
+
+          const touchedAI: { name: string; filled: number[]; cleared: number[] }[] = [];
+          for (const [columnIndex, updates] of updatesByColumn) {
+            const name = columnNames[columnIndex];
+            if (!name) continue;
+            await updateColumnCells(sheetId, name, updates);
+            if (aiColumns.has(name)) {
+              touchedAI.push({
+                name,
+                filled: updates.filter((u) => u.value !== null).map((u) => u.rowId),
+                cleared: updates.filter((u) => u.value === null).map((u) => u.rowId),
+              });
+            }
+          }
+          for (const { name, filled, cleared } of touchedAI) {
+            if (filled.length) {
+              await setCellsValidated(sheetId, name, filled, true);
+              setLocalValidationMany(name, filled, true);
+            }
+            if (cleared.length) {
+              await setCellsValidated(sheetId, name, cleared, false);
+              setLocalValidationMany(name, cleared, false);
+            }
+          }
+          patchCachedCells(cacheCells);
+          onNotice(`Pasted ${parsedRows.length} × ${width} cells.`);
+          await onSheetMutated?.();
+        } catch (err) {
+          onError(`Paste failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      })();
+      return false;
+    },
+    [
+      sheetId,
+      columns,
+      totalRows,
+      aiColumns,
+      setLocalValidationMany,
+      patchCachedCells,
+      onSheetMutated,
+      onError,
+      onNotice,
+    ],
+  );
+
+  /** Delete/Backspace clears the selected cells (and their AI validations). */
+  const handleDeleteSelection = useCallback(
+    (sel: GridSelection): boolean => {
+      void (async () => {
+        try {
+          const rangesByColumn = new Map<number, [number, number][]>();
+          const addRange = (columnIndex: number, start: number, end: number) => {
+            const rowStart = Math.max(0, Math.floor(start));
+            const rowEnd = Math.min(totalRows, Math.floor(end));
+            if (columnIndex < 0 || columnIndex >= columns.length || rowEnd <= rowStart) {
+              return;
+            }
+            const list = rangesByColumn.get(columnIndex) ?? [];
+            list.push([rowStart, rowEnd]);
+            rangesByColumn.set(columnIndex, list);
+          };
+          const addRect = (rect: Rectangle) => {
+            const colStart = Math.max(0, rect.x);
+            const colEnd = Math.min(columns.length, rect.x + rect.width);
+            const rowStart = Math.max(0, rect.y);
+            const rowEnd = Math.min(totalRows, rect.y + rect.height);
+            for (let c = colStart; c < colEnd; c++) addRange(c, rowStart, rowEnd);
+          };
+          if (sel.current) {
+            for (const rect of sel.current.rangeStack) addRect(rect);
+            addRect(sel.current.range);
+          }
+          if (sel.rows.items.length) {
+            for (let c = 0; c < columns.length; c++) {
+              for (const [start, end] of sel.rows.items) addRange(c, start, end);
+            }
+          }
+          if (sel.columns.items.length) {
+            for (const [start, end] of sel.columns.items) {
+              for (let c = Math.max(0, start); c < Math.min(columns.length, end); c++) {
+                addRange(c, 0, totalRows);
+              }
+            }
+          }
+          if (!rangesByColumn.size) return;
+
+          const cacheCells: {
+            columnIndex: number;
+            rowIndex: number;
+            value: CellValue;
+          }[] = [];
+          for (const [columnIndex, ranges] of rangesByColumn) {
+            for (const [pageIndex, page] of pagesRef.current) {
+              for (let i = 0; i < page.rows.length; i++) {
+                const rowIndex = pageIndex * PAGE_SIZE + i;
+                if (
+                  page.rows[i]?.[columnIndex] !== null &&
+                  page.rows[i]?.[columnIndex] !== undefined &&
+                  ranges.some(([start, end]) => rowIndex >= start && rowIndex < end)
+                ) {
+                  cacheCells.push({ columnIndex, rowIndex, value: null });
+                }
+              }
+            }
+          }
+
+          let cleared = 0;
+          for (const [columnIndex, ranges] of rangesByColumn) {
+            const name = columns[columnIndex]?.name;
+            if (!name) continue;
+            cleared += ranges.reduce((n, [start, end]) => n + (end - start), 0);
+            await clearColumnRanges(sheetId, name, ranges);
+            if (aiColumns.has(name)) {
+              await clearValidationRanges(sheetId, name, ranges);
+              removeLocalValidationsInRanges(name, ranges);
+            }
+          }
+          patchCachedCells(cacheCells);
+          if (cleared > 0) {
+            onNotice(`Cleared ${cleared} cell${cleared === 1 ? '' : 's'}.`);
+          }
+          await onSheetMutated?.();
+        } catch (err) {
+          onError(`Clear failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      })();
+      return false;
+    },
+    [
+      sheetId,
+      columns,
+      totalRows,
+      aiColumns,
+      removeLocalValidationsInRanges,
+      patchCachedCells,
+      onSheetMutated,
+      onError,
+      onNotice,
+    ],
+  );
+
   const onCellEdited = useCallback(
     (cell: Item, newValue: EditableGridCell) => {
       if (newValue.kind !== GridCellKind.Text) return;
@@ -570,6 +831,8 @@ export function SheetGrid({
         rowMarkers="both"
         getCellContent={getCellContent}
         onCellEdited={onCellEdited}
+        onPaste={handlePaste}
+        onDelete={handleDeleteSelection}
         onVisibleRegionChanged={onVisibleRegionChanged}
         onColumnResize={onColumnResize}
         onColumnResizeEnd={onColumnResizeEnd}
@@ -593,8 +856,20 @@ export function SheetGrid({
           />
           <div
             className="absolute z-50 w-64 rounded-md border border-hairline bg-canvas py-1 shadow-sm"
-            style={clampMenuPosition(cellMenuState.bounds, 256, 48)}
+            style={clampMenuPosition(cellMenuState.bounds, 256, onViewPrompt ? 84 : 48)}
           >
+            {onViewPrompt && (
+              <button
+                className="block w-full px-4 py-1.5 text-left text-sm text-body active:bg-surface-strong"
+                onClick={() => {
+                  const { column, rowId } = cellMenuState;
+                  setCellMenu(null);
+                  onViewPrompt(column, rowId);
+                }}
+              >
+                View prompt…
+              </button>
+            )}
             {cellMenuState.validated ? (
               <button
                 className="block w-full px-4 py-1.5 text-left text-sm text-body active:bg-surface-strong"

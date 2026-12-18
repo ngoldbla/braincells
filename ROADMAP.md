@@ -43,33 +43,22 @@ after a closed tab or exhausted budget, one-click backup/restore including
 queue state (R5), the storage manager and quota meter (R4), and
 `navigator.storage.persist()` with honest durability messaging.
 
-## Next: Phase 3 — Close out the P0 promises
+## Next: remaining Phase 3 work
 
-The PRD's P0 list has four gaps left. They're small individually; together
-they finish what the product already claims to be.
+Shipped since this section was written: **prompt inspection** (right-click an
+AI cell → *View prompt…* shows the system/user prompt, row values, and
+validated few-shot examples), **local OpenAI-compatible server settings**
+(configurable URL + optional bearer key for Ollama, llama.cpp, LM Studio),
+**paste-to-import** and **multi-cell grid paste/delete**, plus a q4f32
+compatibility model for WebGPU adapters without `shader-f16`. What remains:
 
-1. **Prompt inspection (rest of R13).** Show the exact prompt — instruction,
-   `{{column}}` substitutions, and the few-shot examples promoted from
-   validated cells — that produced any given cell. This is the trust half of
-   validate-to-teach: users can't steer what they can't see. Likely a
-   right-click action next to "mark as correct".
-2. **CPU fallback for zero-key mode (rest of R10).** transformers.js with a
-   small model for browsers without WebGPU (notably Safari and Firefox
-   today), so "works with no key at all" stops carrying a hardware asterisk.
-   Slow is acceptable; unavailable is not.
-3. **OpenAI-compatible escape hatch (R12b).** A settings-only custom endpoint
-   slot (base URL + optional key) for Ollama, vLLM, LM Studio, and similar.
-   Because the app is browser-only, localhost endpoints work naturally — this
-   is cheap to add and unlocks unlimited free local throughput for power
-   users without touching the OpenRouter-first onboarding.
-4. **Paste-to-import (rest of R2).** Paste tabular text (e.g. from a
-   spreadsheet or a table on a web page) onto the home screen to create a
-   sheet.
-
-Alongside these, resolve PRD open question 2 with data: **default batch sizes
-per task type**, measured by comparing single-row vs. batched output quality
-on a few representative tasks, with the per-column batch toggle the PRD
-already calls for.
+1. **CPU fallback for zero-key mode (rest of R10).** transformers.js with a
+   small model for browsers without WebGPU (notably Safari without WebGPU and
+   Firefox), so "works with no key at all" stops carrying a hardware
+   asterisk. Slow is acceptable; unavailable is not.
+2. **Default batch sizes per task type.** Resolve PRD open question 2 with
+   data: compare single-row vs. batched output quality on representative
+   tasks, with the per-column batch toggle the PRD already calls for.
 
 **Exit criteria:** a user on a no-WebGPU laptop completes the full loop with
 zero keys; any generated cell can show the prompt that produced it; an Ollama

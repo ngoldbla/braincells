@@ -1,10 +1,12 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ImportDropzone, type ImportDropzoneHandle } from '@/components/ImportDropzone';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
 import { OpenRouterCard } from '@/components/OpenRouterCard';
+import { PasteTableDialog } from '@/components/PasteTableDialog';
 import { StorageMeter } from '@/components/StorageMeter';
 import { buildBackupZip, parseBackupZip } from '@/lib/backup';
 import {
@@ -26,6 +28,7 @@ import type { SheetInfo } from '@/lib/duckdb/types';
 import { downloadBytes, formatBytes, formatCount } from '@/lib/format';
 
 export default function HomePage() {
+  const router = useRouter();
   const [sheets, setSheets] = useState<SheetInfo[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +39,7 @@ export default function HomePage() {
     | { kind: 'delete'; id: string; name: string }
     | null
   >(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const dropzoneRef = useRef<ImportDropzoneHandle>(null);
 
@@ -72,7 +76,12 @@ export default function HomePage() {
 
   const handleImport = (files: File[]) =>
     run('import', async () => {
-      for (const file of files) await importFile(file);
+      const created: string[] = [];
+      for (const file of files) created.push(...(await importFile(file)));
+      // A new sheet's contents live on its own page — staying on the home
+      // list (below the fold) made "New blank sheet" and "Import" look like
+      // they did nothing.
+      if (created.length > 0) router.push(`/sheet/?id=${created[0]}`);
     });
 
   const handleBackup = () =>
@@ -216,7 +225,8 @@ export default function HomePage() {
                 disabled={busy !== null}
                 onClick={() =>
                   run('create', async () => {
-                    await createSheet('Untitled sheet');
+                    const id = await createSheet('Untitled sheet');
+                    router.push(`/sheet/?id=${id}`);
                   })
                 }
               >
@@ -228,6 +238,13 @@ export default function HomePage() {
                 onClick={() => dropzoneRef.current?.open()}
               >
                 Import a file
+              </button>
+              <button
+                className="btn-secondary"
+                disabled={busy !== null}
+                onClick={() => setPasteOpen(true)}
+              >
+                Paste a table
               </button>
             </div>
             <p className="mt-6 text-[11px] font-medium uppercase tracking-[0.2em] text-muted">
@@ -440,6 +457,15 @@ export default function HomePage() {
         </footer>
       </main>
 
+      {pasteOpen && (
+        <PasteTableDialog
+          onCancel={() => setPasteOpen(false)}
+          onSubmit={(file) => {
+            setPasteOpen(false);
+            handleImport([file]);
+          }}
+        />
+      )}
       {dialog?.kind === 'rename' && (
         <TextPromptDialog
           title="Rename sheet"

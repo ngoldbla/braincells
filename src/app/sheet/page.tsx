@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { type AIColumnConfig, AIColumnDialog } from '@/components/AIColumnDialog';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
+import { PromptDialog } from '@/components/PromptDialog';
 import { getBudget, remaining } from '@/lib/ai/budget';
 import { isEndpointModel } from '@/lib/ai/endpoint';
 import { type GenerateProgress, generateColumn } from '@/lib/ai/generate';
@@ -63,6 +64,7 @@ function SheetView() {
     | { kind: 'rename-column'; name: string }
     | { kind: 'drop-column'; name: string }
     | { kind: 'ai-column'; existingName?: string }
+    | { kind: 'view-prompt'; column: string; rowId: number }
     | null
   >(null);
   const [aiJob, setAiJob] = useState<{
@@ -100,6 +102,14 @@ function SheetView() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Name the tab after the open sheet so several sheets are distinguishable.
+  useEffect(() => {
+    document.title = meta ? `${meta.name} — Brain Cells` : 'Brain Cells';
+    return () => {
+      document.title = 'Brain Cells';
+    };
+  }, [meta]);
 
   // Background storage-flush failures have no awaiting caller; show them.
   useEffect(
@@ -329,7 +339,9 @@ function SheetView() {
           >
             + 100 rows
           </button>
-          <span className="mx-1 h-5 w-px bg-hairline" />
+          {/* The divider is the first thing to wrap onto its own line on a
+              phone-width toolbar; hide it there so no orphaned rule appears. */}
+          <span className="mx-1 hidden h-5 w-px bg-hairline sm:block" />
           {(['csv', 'xlsx', 'parquet'] as const).map((format) => (
             <button
               key={format}
@@ -398,11 +410,18 @@ function SheetView() {
           totalRows={totalRows}
           dataVersion={dataVersion}
           revealColumn={revealColumn}
-          onError={(text) => setBanner({ kind: 'error', text })}
-          onNotice={(text) => setBanner({ kind: 'info', text })}
           onRenameColumn={(name) => setDialog({ kind: 'rename-column', name })}
           onDropColumn={(name) => setDialog({ kind: 'drop-column', name })}
           onConfigureAI={(name) => setDialog({ kind: 'ai-column', existingName: name })}
+          onViewPrompt={(column, rowId) =>
+            setDialog({ kind: 'view-prompt', column, rowId })
+          }
+          onSheetMutated={async () => {
+            await refresh();
+            setDataVersion((v) => v + 1);
+          }}
+          onError={(text) => setBanner({ kind: 'error', text })}
+          onNotice={(text) => setBanner({ kind: 'info', text })}
         />
       </div>
 
@@ -446,6 +465,14 @@ function SheetView() {
           })()}
           onSubmit={(config) => startGeneration(config, !dialog.existingName)}
           onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'view-prompt' && (
+        <PromptDialog
+          sheetId={sheetId}
+          column={dialog.column}
+          rowId={dialog.rowId}
+          onClose={() => setDialog(null)}
         />
       )}
       {dialog?.kind === 'drop-column' && (

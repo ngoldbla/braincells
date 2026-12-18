@@ -1,0 +1,3 @@
+# The repo is formatted and linted with LF line endings (Biome); keep Windows
+# checkouts from turning every file into CRLF and failing `pnpm lint`.
+* text=auto eol=lf

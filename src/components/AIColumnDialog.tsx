@@ -7,11 +7,21 @@ import {
   ENDPOINT_HINT_COMMAND,
   ENDPOINT_MODEL_PREFIX,
   endpointModelId,
+  getEndpointKey,
   getEndpointUrl,
   isEndpointModel,
   listEndpointModels,
+  normalizeEndpointUrl,
+  setEndpointKey,
+  setEndpointUrl,
 } from '@/lib/ai/endpoint';
-import { isLocalModel, LOCAL_MODELS, localModelsAvailable } from '@/lib/ai/local';
+import {
+  detectLocalModelMode,
+  isLocalModel,
+  LOCAL_MODELS,
+  LOCAL_MODELS_F32,
+  type LocalModelMode,
+} from '@/lib/ai/local';
 import { extractRefs } from '@/lib/ai/template';
 import type { ColumnInfo } from '@/lib/duckdb/types';
 import { isPaidEligible } from '@/lib/openrouter/account';
@@ -52,12 +62,12 @@ export function AIColumnDialog({
   onCancel: () => void;
 }) {
   const hasKey = useMemo(() => getStoredKey() !== null, []);
-  const canUseLocal = useMemo(() => localModelsAvailable(), []);
   // A credited account (detected from /auth/key on connect) may pick paid
   // models; a free account only sees the :free tier to avoid errors it can't pay past.
   const paidEligible = useMemo(() => isPaidEligible(), []);
   const [name, setName] = useState(existing?.column ?? '');
   const [template, setTemplate] = useState(existing?.template ?? '');
+  const templateRef = useRef<HTMLTextAreaElement>(null);
   const [model, setModel] = useState(existing?.model ?? '');
   // Unmetered models get single-row requests from the start (see the effect
   // below, which only catches mid-dialog switches, not the initial model).
@@ -72,6 +82,31 @@ export function AIColumnDialog({
   /** Models a local OpenAI-compatible server (llama.cpp — e.g. Bonsai) has
    * loaded; null while probing or when no server answered. */
   const [endpointModels, setEndpointModels] = useState<string[] | null>(null);
+  const [endpointUrl, setEndpointUrlValue] = useState(() => getEndpointUrl());
+  const [endpointKey, setEndpointKeyValue] = useState(() => getEndpointKey() ?? '');
+  const [endpointStatus, setEndpointStatus] = useState<{
+    kind: 'idle' | 'checking' | 'ok' | 'error';
+    message: string;
+  }>({ kind: 'idle', message: '' });
+  // WebGPU capability is async (requestAdapter): 'checking' avoids briefly
+  // claiming there's no support while the adapter request is in flight.
+  const [localMode, setLocalMode] = useState<LocalModelMode | 'checking'>(() => {
+    if (globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY) return 'full';
+    if (typeof navigator !== 'undefined' && 'gpu' in navigator) return 'checking';
+    return 'none';
+  });
+  const canUseLocal = localMode === 'full' || localMode === 'f32';
+  const localCatalog = localMode === 'f32' ? LOCAL_MODELS_F32 : LOCAL_MODELS;
+
+  useEffect(() => {
+    let stale = false;
+    detectLocalModelMode().then((mode) => {
+      if (!stale) setLocalMode(mode);
+    });
+    return () => {
+      stale = true;
+    };
+  }, []);
 
   useEffect(() => {
     let stale = false;
@@ -94,8 +129,8 @@ export function AIColumnDialog({
             return last;
           }
           if (current) return current;
-          // No key, no WebGPU: the server is the only provider — select it.
-          if (!hasKey && !canUseLocal && ids[0]) {
+          // No key, no usable WebGPU: the server is the only provider — select it.
+          if (!hasKey && localMode !== 'checking' && !canUseLocal && ids[0]) {
             return `${ENDPOINT_MODEL_PREFIX}${ids[0]}`;
           }
           return current;
@@ -107,7 +142,7 @@ export function AIColumnDialog({
     return () => {
       stale = true;
     };
-  }, [hasKey, canUseLocal]);
+  }, [hasKey, canUseLocal, localMode]);
 
   useEffect(() => {
     const rememberLast = (): string | null => {
@@ -118,13 +153,15 @@ export function AIColumnDialog({
       }
     };
     if (!hasKey) {
-      // Zero-key mode: only on-device models are selectable.
+      // Zero-key mode: only on-device models (and a configured local server)
+      // are selectable.
       if (canUseLocal) {
         setModel((current) => {
-          if (current && isLocalModel(current)) return current;
+          if (current && localCatalog.some((m) => m.id === current)) return current;
+          if (current && isEndpointModel(current)) return current;
           const last = rememberLast();
-          if (last && LOCAL_MODELS.some((m) => m.id === last)) return last;
-          return LOCAL_MODELS[0]?.id ?? '';
+          if (last && localCatalog.some((m) => m.id === last)) return last;
+          return localCatalog[0]?.id ?? '';
         });
       }
       return;
@@ -143,7 +180,7 @@ export function AIColumnDialog({
           if (
             last &&
             (list.some((m) => m.id === last) ||
-              (canUseLocal && LOCAL_MODELS.some((m) => m.id === last)))
+              (canUseLocal && localCatalog.some((m) => m.id === last)))
           ) {
             return last;
           }
@@ -157,14 +194,91 @@ export function AIColumnDialog({
           setModelError(err instanceof Error ? err.message : String(err));
           // The cloud list is unreachable; on-device models still work.
           if (canUseLocal) {
-            setModel((current) => (current ? current : (LOCAL_MODELS[0]?.id ?? '')));
+            setModel((current) => (current ? current : (localCatalog[0]?.id ?? '')));
           }
         }
       });
     return () => {
       stale = true;
     };
-  }, [hasKey, canUseLocal, paidEligible]);
+  }, [hasKey, canUseLocal, paidEligible, localCatalog]);
+
+  // If WebGPU turns out to lack shader-f16, swap an already-selected q4f16
+  // model for the 32-bit compatibility one instead of failing at generation.
+  useEffect(() => {
+    if (!canUseLocal) return;
+    setModel((current) =>
+      current && isLocalModel(current) && !localCatalog.some((m) => m.id === current)
+        ? (localCatalog[0]?.id ?? '')
+        : current,
+    );
+  }, [canUseLocal, localCatalog]);
+
+  const insertReference = (columnName: string) => {
+    const token = `{{${columnName}}}`;
+    const el = templateRef.current;
+    if (!el) {
+      setTemplate((t) => `${t}${token}`);
+      return;
+    }
+    const start = el.selectionStart ?? template.length;
+    const end = el.selectionEnd ?? template.length;
+    setTemplate(`${template.slice(0, start)}${token}${template.slice(end)}`);
+    requestAnimationFrame(() => {
+      el.focus();
+      const cursor = start + token.length;
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
+
+  const checkEndpoint = async (urlToCheck: string, keyToUse: string) => {
+    let normalized: string;
+    try {
+      normalized = normalizeEndpointUrl(urlToCheck);
+    } catch (err) {
+      setEndpointStatus({
+        kind: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    setEndpointUrl(normalized);
+    setEndpointKey(keyToUse);
+    setEndpointUrlValue(normalized);
+    setEndpointKeyValue(keyToUse.trim());
+    setEndpointStatus({ kind: 'checking', message: 'Checking server…' });
+    try {
+      const ids = await listEndpointModels(normalized, fetch, keyToUse.trim() || null);
+      if (!ids.length) {
+        setEndpointModels(null);
+        setEndpointStatus({
+          kind: 'error',
+          message: 'The server answered, but no models are loaded.',
+        });
+        return;
+      }
+      setEndpointModels(ids);
+      setEndpointStatus({
+        kind: 'ok',
+        message: `Connected — found ${ids.length} model${ids.length === 1 ? '' : 's'}.`,
+      });
+      // An explicit "Save & check server" is the user choosing this server:
+      // select its first model, keeping an existing choice if still loaded.
+      setModel((current) =>
+        isEndpointModel(current) && ids.includes(endpointModelId(current))
+          ? current
+          : `${ENDPOINT_MODEL_PREFIX}${ids[0]}`,
+      );
+    } catch (err) {
+      setEndpointModels(null);
+      setEndpointStatus({
+        kind: 'error',
+        message: `Could not reach ${normalized} — ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      });
+    }
+  };
 
   // Small on-device/local-server models handle the JSON batch format poorly
   // and have no request cap to stretch; default them to single-row requests.
@@ -197,34 +311,6 @@ export function AIColumnDialog({
     template.trim() !== '' &&
     model !== '' &&
     unknownRefs.length === 0;
-
-  if (!hasKey && !canUseLocal && !endpointModels?.length) {
-    return (
-      <Modal title="AI column" onClose={onCancel}>
-        <p className="mt-2 text-sm text-body">
-          AI columns run through OpenRouter&apos;s free models, and no key is connected
-          yet. (This browser has no WebGPU, so on-device models aren&apos;t available
-          either.)
-        </p>
-        <p className="mt-3 text-sm">
-          <Link href="/" className="text-link underline active:text-link-active">
-            Connect OpenRouter on the home page
-          </Link>{' '}
-          <span className="text-muted">— one click, no account with us.</span>
-        </p>
-        <p className="mt-3 text-sm text-muted">
-          Or serve a model from this machine with a local llama.cpp server — e.g.{' '}
-          <code className="text-ink">{ENDPOINT_HINT_COMMAND}</code> — and reopen this
-          dialog.
-        </p>
-        <div className="mt-4 flex justify-end">
-          <button type="button" className="btn-secondary" onClick={onCancel}>
-            Close
-          </button>
-        </div>
-      </Modal>
-    );
-  }
 
   return (
     <Modal
@@ -271,6 +357,7 @@ export function AIColumnDialog({
             What should each cell contain? Reference other columns as {'{{column}}'}.
           </span>
           <textarea
+            ref={templateRef}
             value={template}
             onChange={(e) => setTemplate(e.target.value)}
             rows={4}
@@ -287,8 +374,19 @@ export function AIColumnDialog({
             </span>
           )}
           {columns.length > 0 && (
-            <span className="mt-1 block text-sm text-muted">
-              Available: {columns.map((c) => c.name).join(', ')}
+            <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-sm text-muted">
+              <span>Available — click to insert:</span>
+              {columns.map((c) => (
+                <button
+                  type="button"
+                  key={c.name}
+                  onClick={() => insertReference(c.name)}
+                  title={`Insert {{${c.name}}}`}
+                  className="rounded-xs border border-hairline bg-surface-soft px-1.5 py-0.5 font-mono text-xs text-ink hover:bg-surface-strong active:bg-surface-strong"
+                >
+                  {`{{${c.name}}}`}
+                </button>
+              ))}
             </span>
           )}
         </label>
@@ -301,12 +399,15 @@ export function AIColumnDialog({
             onChange={(e) => setModel(e.target.value)}
             className="w-full rounded-sm border border-hairline bg-canvas px-3 py-2 text-sm text-ink focus:border-info-border focus:outline-none"
           >
+            {localMode === 'checking' && (
+              <option value="">Checking on-device support…</option>
+            )}
             {hasKey && models === null && !modelError && (
               <option value="">Loading models…</option>
             )}
             {canUseLocal && (
               <optgroup label="On this device — no key, nothing leaves the browser">
-                {LOCAL_MODELS.map((m) => (
+                {localCatalog.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
                   </option>
@@ -314,7 +415,7 @@ export function AIColumnDialog({
               </optgroup>
             )}
             {(endpointModels?.length ?? 0) > 0 && (
-              <optgroup label="Local server — llama.cpp / Bonsai, no key">
+              <optgroup label="Local server — llama.cpp / Ollama / LM Studio, no key">
                 {endpointModels?.map((id) => (
                   <option key={id} value={`${ENDPOINT_MODEL_PREFIX}${id}`}>
                     {id} — local server
@@ -350,6 +451,11 @@ export function AIColumnDialog({
               OpenRouter model list unavailable: {modelError}
             </span>
           )}
+          {localMode === 'checking' && !hasKey && (
+            <span className="mt-1 block text-sm text-muted">
+              Checking whether this browser can run an on-device model…
+            </span>
+          )}
           {!hasKey && canUseLocal && (
             <span className="mt-1 block text-sm text-muted">
               No OpenRouter key connected — on-device models still work.{' '}
@@ -359,14 +465,87 @@ export function AIColumnDialog({
               for the cloud free tier.
             </span>
           )}
-          {!endpointModels && (
+          {!hasKey && localMode === 'none' && !(endpointModels?.length ?? 0) && (
             <span className="mt-1 block text-sm text-muted">
-              Bigger free models (1-bit Bonsai, up to 27B): start a local server with{' '}
-              <code className="text-ink">{ENDPOINT_HINT_COMMAND}</code> and reopen this
-              dialog.
+              No OpenRouter key connected, and this browser can&apos;t run WebGPU
+              on-device models.{' '}
+              <Link href="/" className="text-link underline active:text-link-active">
+                Connect on the home page
+              </Link>{' '}
+              or configure a local server below.
+            </span>
+          )}
+          {localSelected && localMode === 'f32' && (
+            <span className="mt-1 block text-sm text-muted">
+              This browser&apos;s WebGPU lacks 16-bit shader support, so the compatibility
+              model is selected instead. It still runs fully on-device, just more slowly.
             </span>
           )}
         </div>
+
+        <details className="rounded-sm border border-hairline bg-surface-soft/50 p-3">
+          <summary className="cursor-pointer text-sm font-medium text-ink">
+            Local server — llama.cpp, Ollama, LM Studio
+            {endpointModels?.length ? ` (${endpointModels.length} found)` : ''}
+          </summary>
+          <p className="mt-2 text-sm text-muted">
+            Use a model served on this machine. Only localhost / 127.0.0.1 is allowed —
+            remote endpoints are blocked by the app&apos;s security policy.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-xs text-muted">Server URL</span>
+              <input
+                type="text"
+                aria-label="Local server URL"
+                value={endpointUrl}
+                onChange={(e) => setEndpointUrlValue(e.target.value)}
+                placeholder="http://localhost:8080/v1"
+                spellCheck={false}
+                className="w-full rounded-sm border border-hairline bg-canvas px-2 py-1.5 font-mono text-xs text-ink focus:border-info-border focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-muted">API key (optional)</span>
+              <input
+                type="password"
+                aria-label="Local server API key"
+                value={endpointKey}
+                onChange={(e) => setEndpointKeyValue(e.target.value)}
+                placeholder="Only if your server requires one"
+                className="w-full rounded-sm border border-hairline bg-canvas px-2 py-1.5 text-xs text-ink focus:border-info-border focus:outline-none"
+              />
+            </label>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="btn-inline"
+              disabled={endpointStatus.kind === 'checking'}
+              onClick={() => checkEndpoint(endpointUrl, endpointKey)}
+            >
+              {endpointStatus.kind === 'checking' ? 'Checking…' : 'Save & check server'}
+            </button>
+            {endpointStatus.message && (
+              <span
+                role={endpointStatus.kind === 'error' ? 'alert' : 'status'}
+                className={`text-xs ${
+                  endpointStatus.kind === 'error'
+                    ? 'font-medium text-signature-coral'
+                    : 'text-muted'
+                }`}
+              >
+                {endpointStatus.message}
+              </span>
+            )}
+          </div>
+          <p className="mt-2 text-xs text-muted">
+            Ollama: <code className="text-ink">http://localhost:11434/v1</code> ·
+            llama.cpp: <code className="text-ink">http://localhost:8080/v1</code> (
+            <code className="text-ink">{ENDPOINT_HINT_COMMAND}</code> for 1-bit Bonsai, up
+            to 27B).
+          </p>
+        </details>
 
         <div className="flex flex-wrap items-center gap-4">
           <label className="flex items-center gap-2 text-sm text-body">
@@ -403,8 +582,8 @@ export function AIColumnDialog({
           </p>
         ) : endpointSelected ? (
           <p className="text-sm text-muted">
-            Runs on your local inference server at {getEndpointUrl()} — free and
-            unmetered; nothing leaves your machine.
+            Runs on your local inference server at {endpointUrl} — free and unmetered;
+            nothing leaves your machine.
           </p>
         ) : selectedIsPaid ? (
           <p className="text-sm text-muted">
