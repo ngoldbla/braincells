@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { type AIColumnConfig, AIColumnDialog } from '@/components/AIColumnDialog';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
@@ -59,7 +59,6 @@ const EXPORT_MIME: Record<ExportFormat, string> = {
 
 function SheetView() {
   const searchParams = useSearchParams();
-  const router = useRouter();
   const sheetId = searchParams.get('id');
   // One-shot deep links: ?starter=classify pre-fills a new AI column dialog
   // (the first-run example), ?ai=1 just opens it (returning from OpenRouter).
@@ -161,8 +160,15 @@ function SheetView() {
       };
     }
     setDialog({ kind: 'ai-column', preset });
-    router.replace(`/sheet/?id=${sheetId}`);
-  }, [sheetId, columns, requestedStarter, requestedAi, router]);
+    // Strip the one-shot params without a Next navigation. router.replace()
+    // re-suspends useSearchParams and, on hosts that normalize the path (Vercel
+    // drops the trailing slash), reloads the page - closing the dialog we just
+    // opened and discarding the prefilled starter.
+    const clean = new URL(window.location.href);
+    clean.searchParams.delete('starter');
+    clean.searchParams.delete('ai');
+    window.history.replaceState(window.history.state, '', clean);
+  }, [sheetId, columns, requestedStarter, requestedAi]);
 
   // Name the tab after the open sheet so several sheets are distinguishable.
   useEffect(() => {

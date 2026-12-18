@@ -1310,6 +1310,15 @@ try {
     await ep.click('button:has-text("Try an example")');
     await ep.waitForSelector('canvas', { timeout: 30000 });
     await ep.waitForSelector('text=Ready to try', { timeout: 15000 });
+    // The one-shot deep-link params must be stripped without remounting the
+    // page (Vercel normalizes the path and router.replace() closed the dialog).
+    await ep.waitForTimeout(1200);
+    if ((await ep.locator('[role="dialog"]').count()) !== 1) {
+      throw new Error('prefilled starter dialog disappeared shortly after opening');
+    }
+    await ep.waitForFunction(() => !location.search.includes('starter='), null, {
+      timeout: 5000,
+    });
     const exName = await ep.locator('input[placeholder="sentiment"]').inputValue();
     const exTemplate = await ep.locator('textarea').inputValue();
     if (
@@ -1438,6 +1447,10 @@ try {
     await np.waitForSelector("text=can't run WebGPU", { timeout: 15000 });
     await np.click('button:has-text("Connect OpenRouter")');
     await np.waitForSelector('text=Welcome back', { timeout: 30000 });
+    await np.waitForTimeout(1200);
+    if ((await np.locator('[role="dialog"]').count()) !== 1) {
+      throw new Error('kept-prompt dialog disappeared after returning from OpenRouter');
+    }
     const kept = await np.locator('textarea').inputValue();
     if (!kept.includes('{{review}}')) {
       throw new Error(`prompt not kept across connect: "${kept}"`);
