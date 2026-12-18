@@ -688,6 +688,28 @@ export async function getRowCount(sheetId: string): Promise<number> {
 }
 
 /**
+ * Columns with no non-empty cell anywhere in the sheet. A template whose
+ * only references are empty columns would skip every row, so the AI column
+ * dialog uses this to explain blank-sheet cases before a run.
+ */
+export async function getEmptyColumnNames(sheetId: string): Promise<string[]> {
+  const columns = await getColumns(sheetId);
+  if (!columns.length) return [];
+  const { conn } = await getState();
+  const counts = columns
+    .map(
+      (c) =>
+        `count(*) FILTER (WHERE ${ident(c.name)} IS NOT NULL
+           AND CAST(${ident(c.name)} AS VARCHAR) <> '') AS ${ident(c.name)}`,
+    )
+    .join(', ');
+  const table = await conn.query(`SELECT ${counts} FROM ${ident(sheetTable(sheetId))}`);
+  const { rows } = tableToRows(table);
+  const row = rows[0] ?? [];
+  return columns.filter((_, i) => Number(row[i]) === 0).map((c) => c.name);
+}
+
+/**
  * Fetch one page of rows ordered by the stable row key. The caller supplies
  * the column names (it already has them from `getColumns`), so scrolling
  * costs one query per page instead of three.

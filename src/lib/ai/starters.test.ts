@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildStarters, pickStarterSource } from './starters';
+import {
+  buildStarters,
+  emptyTemplateRefs,
+  pickStarterSource,
+  sheetLooksEmpty,
+} from './starters';
 import { extractRefs } from './template';
 
 describe('column starters', () => {
@@ -42,5 +47,25 @@ describe('column starters', () => {
       'Extract',
       'Translate',
     ]);
+  });
+
+  it('flags refs to known columns that are completely empty', () => {
+    const known = ['A', 'B', 'C'];
+    expect(
+      emptyTemplateRefs('Classify the sentiment of {{A}}', known, ['A', 'B', 'C']),
+    ).toEqual(['A']);
+    expect(emptyTemplateRefs('Compare {{A}} and {{B}}', known, ['A'])).toEqual(['A']);
+    expect(emptyTemplateRefs('Classify {{A}}', known, ['B'])).toEqual([]);
+    // Unknown refs are handled by the dialog's own warning, not this one.
+    expect(emptyTemplateRefs('Classify {{missing}}', known, ['A'])).toEqual([]);
+    expect(emptyTemplateRefs('Name one large world city.', known, ['A'])).toEqual([]);
+  });
+
+  it('recognizes a sheet where every column is empty', () => {
+    const known = ['A', 'B', 'C'];
+    const cols = known.map((name) => ({ name, type: 'VARCHAR' }));
+    expect(sheetLooksEmpty(cols, ['A', 'B', 'C'])).toBe(true);
+    expect(sheetLooksEmpty(cols, ['A', 'B'])).toBe(false);
+    expect(sheetLooksEmpty([], [])).toBe(true);
   });
 });

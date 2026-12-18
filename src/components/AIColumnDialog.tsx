@@ -22,7 +22,12 @@ import {
   LOCAL_MODELS_F32,
   type LocalModelMode,
 } from '@/lib/ai/local';
-import { buildStarters, type ColumnStarter } from '@/lib/ai/starters';
+import {
+  buildStarters,
+  type ColumnStarter,
+  emptyTemplateRefs,
+  sheetLooksEmpty,
+} from '@/lib/ai/starters';
 import { extractRefs } from '@/lib/ai/template';
 import type { ColumnInfo } from '@/lib/duckdb/types';
 import { isPaidEligible } from '@/lib/openrouter/account';
@@ -53,12 +58,15 @@ export interface AIColumnConfig {
  */
 export function AIColumnDialog({
   columns,
+  /** Columns with no non-empty cell; used to guide blank-sheet templates. */
+  emptyColumns = [],
   /** When set, an existing AI column is being edited (name fixed). */
   existing,
   onSubmit,
   onCancel,
 }: {
   columns: ColumnInfo[];
+  emptyColumns?: string[];
   existing?: { column: string; template: string; model: string } | null;
   onSubmit: (config: AIColumnConfig) => void;
   onCancel: () => void;
@@ -320,6 +328,8 @@ export function AIColumnDialog({
   const refs = extractRefs(template);
   const knownColumns = new Set(columns.map((c) => c.name));
   const unknownRefs = refs.filter((r) => !knownColumns.has(r));
+  const emptyRefs = emptyTemplateRefs(template, [...knownColumns], emptyColumns);
+  const allColumnsEmpty = sheetLooksEmpty(columns, emptyColumns);
   const nameTaken = !existing && knownColumns.has(name.trim()) && name.trim() !== '';
   const canSubmit =
     (hasKey || unmeteredSelected) &&
@@ -327,7 +337,8 @@ export function AIColumnDialog({
     !nameTaken &&
     template.trim() !== '' &&
     model !== '' &&
-    unknownRefs.length === 0;
+    unknownRefs.length === 0 &&
+    emptyRefs.length === 0;
 
   return (
     <Modal
@@ -384,6 +395,13 @@ export function AIColumnDialog({
               </button>
             ))}
           </div>
+          {columns.length > 0 && allColumnsEmpty && (
+            <span className="mt-1.5 block text-xs text-muted">
+              This sheet has no data yet. Starter templates read from your first column —
+              import or paste rows first, or write a list prompt that references no column
+              (for example “Name one large world city.”).
+            </span>
+          )}
         </div>
 
         <label className="block">
@@ -405,6 +423,19 @@ export function AIColumnDialog({
           {unknownRefs.length > 0 && (
             <span className="mt-1 block text-sm text-signature-coral">
               Unknown column{unknownRefs.length > 1 ? 's' : ''}: {unknownRefs.join(', ')}
+            </span>
+          )}
+          {emptyRefs.length > 0 && (
+            <span
+              role="alert"
+              className="mt-1 block text-sm font-medium text-signature-coral"
+            >
+              {emptyRefs.length === 1
+                ? `Column ${emptyRefs[0]} is`
+                : `Columns ${emptyRefs.join(', ')} are`}{' '}
+              empty on this sheet, so generation would skip every row. Import or paste
+              data first, or rewrite the prompt to make a list without {'{{column}}'}{' '}
+              references.
             </span>
           )}
           {columns.length > 0 && (

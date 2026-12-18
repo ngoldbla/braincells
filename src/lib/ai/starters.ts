@@ -1,4 +1,5 @@
 import type { ColumnInfo } from '@/lib/duckdb/types';
+import { extractRefs } from './template';
 
 export interface ColumnStarter {
   /** Stable id, used by tests and e2e. */
@@ -29,6 +30,28 @@ export function pickStarterSource(columns: ColumnInfo[]): string | null {
  * without writing a template. Every template uses exactly one {{column}}
  * reference into an existing column.
  */
+/**
+ * Template references that exist on the sheet but are entirely empty.
+ * Generation skips rows when all referenced inputs are blank, so a template
+ * pointing only at empty columns can never fill a cell.
+ */
+export function emptyTemplateRefs(
+  template: string,
+  knownColumns: string[],
+  emptyColumns: string[],
+): string[] {
+  const known = new Set(knownColumns);
+  const empty = new Set(emptyColumns);
+  return extractRefs(template).filter((ref) => known.has(ref) && empty.has(ref));
+}
+
+/** True when every column currently holds no data (factory-fresh sheet). */
+export function sheetLooksEmpty(columns: ColumnInfo[], emptyColumns: string[]): boolean {
+  if (columns.length === 0) return true;
+  const empty = new Set(emptyColumns);
+  return columns.every((c) => empty.has(c.name));
+}
+
 export function buildStarters(columns: ColumnInfo[]): ColumnStarter[] {
   const source = pickStarterSource(columns) ?? 'text';
   const ref = `{{${source}}}`;

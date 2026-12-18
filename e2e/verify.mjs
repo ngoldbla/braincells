@@ -942,8 +942,24 @@ try {
   ok('New blank sheet opens the new sheet directly (no dead-end home click)');
 
   await p.click('button:has-text("AI column")');
+  // A fresh sheet has only empty default columns: starter templates must
+  // explain that before a 0-cell run instead of silently skipping every row.
+  await p.waitForSelector('text=This sheet has no data yet', { timeout: 10000 });
+  await p.click('button:has-text("Summarize")');
+  await p.waitForSelector('text=Column A is empty on this sheet', { timeout: 10000 });
+  if (!(await p.locator('button.btn-primary').isDisabled())) {
+    throw new Error('empty-column template should not be submittable');
+  }
+  ok('blank-sheet starters explain referenced empty columns and block a 0-cell run');
   await p.fill('input[placeholder="sentiment"]', 'Cities');
   await p.fill('textarea', 'Name one large world city.');
+  await p.waitForSelector('text=Column A is empty on this sheet', {
+    state: 'detached',
+    timeout: 10000,
+  });
+  if (await p.locator('button.btn-primary').isDisabled()) {
+    throw new Error('list prompt on a blank sheet should be submittable');
+  }
   await p.selectOption(
     'select[aria-label="Model"]',
     'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',

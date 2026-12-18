@@ -11,8 +11,8 @@ import { getBudget, remaining } from '@/lib/ai/budget';
 import { isEndpointModel } from '@/lib/ai/endpoint';
 import { type GenerateProgress, generateColumn } from '@/lib/ai/generate';
 import {
+  canRetryResult,
   describeResult,
-  isRetryableReason,
   jobStatusFor,
   type ResumeConfig,
   resumeQueuedJobs,
@@ -27,6 +27,7 @@ import {
   exportSheet,
   getColumnMeta,
   getColumns,
+  getEmptyColumnNames,
   getJobs,
   getRowCount,
   getSheet,
@@ -59,6 +60,7 @@ function SheetView() {
   const [meta, setMeta] = useState<SheetMeta | null>(null);
   const [columns, setColumns] = useState<ColumnInfo[] | null>(null);
   const [columnMeta, setColumnMeta] = useState<ColumnMeta[]>([]);
+  const [emptyColumns, setEmptyColumns] = useState<string[]>([]);
   const [totalRows, setTotalRows] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -221,7 +223,7 @@ function SheetView() {
       setBanner({
         kind: failed ? 'error' : 'info',
         text: describeResult(config.column, result),
-        retry: isRetryableReason(result.reason)
+        retry: canRetryResult(result)
           ? {
               column: config.column,
               template: config.template,
@@ -287,6 +289,24 @@ function SheetView() {
         });
       });
   }, [sheetId]);
+
+  // Refresh which columns are empty whenever the AI column dialog opens so
+  // blank-sheet guidance reflects current data (or newly imported rows).
+  useEffect(() => {
+    if (dialog?.kind !== 'ai-column' || !sheetId) return;
+    let stale = false;
+    setEmptyColumns([]);
+    getEmptyColumnNames(sheetId)
+      .then((names) => {
+        if (!stale) setEmptyColumns(names);
+      })
+      .catch(() => {
+        if (!stale) setEmptyColumns([]);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [dialog?.kind, sheetId]);
 
   if (!sheetId) {
     return (
@@ -484,6 +504,7 @@ function SheetView() {
       {dialog?.kind === 'ai-column' && (
         <AIColumnDialog
           columns={columns}
+          emptyColumns={emptyColumns}
           existing={(() => {
             if (!dialog.existingName) return null;
             const m = columnMeta.find(

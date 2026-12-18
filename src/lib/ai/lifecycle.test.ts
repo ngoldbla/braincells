@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ColumnMeta, GenerationJob } from '../duckdb/types';
 import type { GenerateResult } from './generate';
 import {
+  canRetryResult,
   describeResult,
   isRetryableReason,
   jobStatusFor,
@@ -20,11 +21,16 @@ describe('jobStatusFor', () => {
 });
 
 describe('describeResult', () => {
-  const result = (reason: GenerateResult['reason'], generated = 3): GenerateResult => ({
+  const result = (
+    reason: GenerateResult['reason'],
+    generated = 3,
+    partial = false,
+  ): GenerateResult => ({
     reason,
     generated,
     notes: ['last note'],
     promoted: false,
+    partial,
   });
 
   it('covers every stop reason with the cell count', () => {
@@ -47,6 +53,7 @@ describe('describeResult', () => {
         generated: 1,
         notes: ['The model stopped producing new distinct values.'],
         promoted: false,
+        partial: true,
       }),
     ).toBe(
       'AI column "col": 1 cell generated. The model stopped producing new distinct values.',
@@ -60,6 +67,7 @@ describe('describeResult', () => {
         generated: 3,
         notes: [],
         promoted: false,
+        partial: false,
       }),
     ).toBe('AI column "col": 3 cells generated.');
   });
@@ -159,6 +167,15 @@ describe('resumeQueuedJobs', () => {
     expect(isRetryableReason('provider-unavailable')).toBe(true);
     expect(isRetryableReason('budget-exhausted')).toBe(false);
     expect(isRetryableReason('complete')).toBe(false);
+  });
+
+  it('offers retry for a completed run that left rows blank', () => {
+    expect(canRetryResult({ reason: 'complete', partial: true })).toBe(true);
+    expect(canRetryResult({ reason: 'complete', partial: false })).toBe(false);
+    expect(canRetryResult({ reason: 'budget-exhausted', partial: true })).toBe(false);
+    expect(canRetryResult({ reason: 'cancelled', partial: true })).toBe(true);
+    expect(canRetryResult({ reason: 'too-many-failures', partial: false })).toBe(true);
+    expect(canRetryResult({ reason: 'provider-unavailable', partial: false })).toBe(true);
   });
 
   it('halts the pass when the user stops a resumed run', async () => {

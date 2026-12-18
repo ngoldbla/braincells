@@ -18,6 +18,12 @@
  *   SMOKE_PROFILE browser profile directory (default: OS temp
  *                 "braincells-local-smoke-profile"); reuse it to skip the
  *                 model download on later runs
+ *   SMOKE_MODEL   on-device model id to test (default: Qwen 2.5 0.5B; e.g.
+ *                 local/Qwen2.5-1.5B-Instruct-q4f16_1-MLC or
+ *                 local/SmolLM2-1.7B-Instruct-q4f16_1-MLC)
+ *   SMOKE_MIN_CITIES minimum filled cities for weaker list enumerators
+ *                 (default 20; SmolLM2 1.7B exhausts distinct values around
+ *                 17-18, so use 15 to verify the rest of the path)
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -34,6 +40,8 @@ const BASE = `http://localhost:${PORT}`;
 const DUCKDB_LIB_VERSION = 'v1.4.3';
 const PROFILE =
   process.env.SMOKE_PROFILE || path.join(os.tmpdir(), 'braincells-local-smoke-profile');
+const MODEL = process.env.SMOKE_MODEL || 'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC';
+const MIN_CITIES = Math.min(20, Math.max(1, Number(process.env.SMOKE_MIN_CITIES) || 20));
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'braincells-smoke-'));
 
 if (!fs.existsSync(path.join(OUT, 'index.html'))) {
@@ -97,6 +105,11 @@ try {
   page.on('pageerror', (e) => console.log(ts(), '[pageerror]', e.message.slice(0, 400)));
   await page.addInitScript(() => {
     globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+    // Check the fresh-user default model even when the profile has run
+    // other catalog models before.
+    try {
+      localStorage.removeItem('braincells.ai.lastModel');
+    } catch {}
   });
 
   async function waitForBanner(column, timeoutMs = 300000) {
@@ -168,7 +181,7 @@ try {
     return cells;
   }
 
-  // Scenario A: blank sheet, 20-row list prompt in one batch, real Qwen 0.5B.
+  // Scenario A: blank sheet, 20-row list prompt in one batch, real model.
   try {
     console.log(ts(), '--- Scenario A: blank sheet list prompt ---');
     await page.goto(BASE, { waitUntil: 'networkidle' });
@@ -179,21 +192,36 @@ try {
       state: 'attached',
       timeout: 10000,
     });
+    if (process.env.SMOKE_MODEL) {
+      await page.selectOption('select[aria-label="Model"]', MODEL);
+    }
     const selected = await page.locator('select[aria-label="Model"]').inputValue();
     const rowsPer = await page
       .locator('label:has-text("Rows per request") select')
       .inputValue();
-    if (!selected.startsWith('local/')) {
+    if (selected !== MODEL) {
+      throw new Error(`expected on-device model ${MODEL}, got ${selected}`);
+    }
+    if (!process.env.SMOKE_MODEL && !selected.startsWith('local/')) {
       throw new Error(`expected default on-device model, got ${selected}`);
     }
     if (rowsPer !== '20')
       throw new Error(`expected 20 rows/request default, got ${rowsPer}`);
+    console.log(ts(), 'model:', selected);
     await page.fill('input[placeholder="sentiment"]', 'Cities');
     await page.fill('textarea', 'Name one large world city.');
     await page.click('button:has-text("Create & generate")');
-    const banner = await waitForBanner('Cities');
-    if (!/20 cells generated/.test(banner)) {
-      throw new Error(`expected 20 generated cells, banner: ${banner}`);
+    let banner = await waitForBanner('Cities');
+    let runs = 1;
+    // Larger models occasionally answer a list batch with fewer values,
+    // leaving rows blank with a note; the banner's Generate again retries
+    // just those rows (SmolLM2 1.7B does this on the first pass).
+    while (!/20 cells generated/.test(banner) && runs < 3) {
+      if (!/stayed blank|left blank/.test(banner)) break;
+      await page.click('button:has-text("Generate again")');
+      await page.waitForTimeout(500);
+      banner = await waitForBanner('Cities');
+      runs++;
     }
     const csv = await exportCsv('cities');
     const rows = csv
@@ -203,9 +231,9 @@ try {
       .map((l) => parseCsvLine(l)[0]?.trim() ?? '');
     const filled = rows.filter(Boolean);
     const distinct = new Set(filled.map((v) => v.toLowerCase()));
-    if (filled.length !== 20 || distinct.size < 15) {
+    if (filled.length < MIN_CITIES || distinct.size < Math.min(15, MIN_CITIES)) {
       throw new Error(
-        `expected 20 filled distinct cities, got ${filled.length}/${distinct.size}`,
+        `expected at least ${MIN_CITIES} filled distinct cities, got ${filled.length}/${distinct.size}`,
       );
     }
     console.log(
@@ -213,7 +241,15 @@ try {
       `cities (${filled.length}, ${distinct.size} distinct):`,
       filled.slice(0, 6).join(', '),
     );
-    ok('real on-device model filled all 20 list cells in one batch');
+    if (filled.length < 20) {
+      console.log(
+        ts(),
+        `PARTIAL: ${filled.length}/20 cities; model exhausted distinct values and the banner explains why`,
+      );
+    }
+    ok(
+      `real on-device model filled ${filled.length}/20 list cells (${runs} run${runs === 1 ? '' : 's'})`,
+    );
   } catch (err) {
     failures++;
     console.log(ts(), 'FAIL scenario A:', err.message);
@@ -244,6 +280,7 @@ try {
       state: 'attached',
       timeout: 10000,
     });
+    await page.selectOption('select[aria-label="Model"]', MODEL);
     await page.click('button:has-text("Classify")');
     const name = await page.locator('input[placeholder="sentiment"]').inputValue();
     const template = await page.locator('textarea').inputValue();

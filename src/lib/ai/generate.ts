@@ -127,6 +127,8 @@ export interface GenerateResult {
   notes: string[];
   /** The column was promoted to VARCHAR while writing results. */
   promoted: boolean;
+  /** Some pending rows were left blank (empty responses or list exhaustion). */
+  partial: boolean;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -350,10 +352,10 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
     }
     if (emptyOutputs > 0) {
       notes.push(
-        `${emptyOutputs} row${emptyOutputs === 1 ? '' : 's'} got an empty response and stayed blank; a future run retries them.`,
+        `${emptyOutputs} row${emptyOutputs === 1 ? '' : 's'} got an empty response and stayed blank; Generate again retries them.`,
       );
     }
-    return { reason, generated, notes, promoted };
+    return { reason, generated, notes, promoted, partial: generated < target };
   };
 
   report(target ? 'starting' : 'nothing to generate');

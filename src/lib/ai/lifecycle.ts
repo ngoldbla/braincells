@@ -32,6 +32,19 @@ export function isRetryableReason(reason: StopReason): boolean {
   );
 }
 
+/**
+ * Whether the result banner should offer Generate again: stopped/failed runs
+ * wait on the user, and a "complete" run that left rows blank (empty model
+ * responses or list exhaustion) can pick those rows up in a new run.
+ */
+export function canRetryResult(
+  result: Pick<GenerateResult, 'reason' | 'partial'>,
+): boolean {
+  return (
+    isRetryableReason(result.reason) || (result.reason === 'complete' && result.partial)
+  );
+}
+
 /** One-line human summary of a finished run, shown in the banner. */
 export function describeResult(column: string, result: GenerateResult): string {
   const base = `AI column "${column}": ${result.generated} cell${

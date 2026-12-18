@@ -68,7 +68,11 @@ After changing the on-device (`src/lib/ai/local.ts`) or generation path, also
 run the real-model smoke test on a WebGPU machine: `pnpm build && pnpm smoke:local`
 (after `E2E_CHROMIUM=...` if needed). It downloads the smallest model once into
 a browser profile (`SMOKE_PROFILE` to reuse or relocate it) and verifies real
-fill output and CSV export; the mocked CI e2e suite can't catch runtime-only
+fill output and CSV export; set `SMOKE_MODEL=local/Qwen2.5-1.5B-Instruct-q4f16_1-MLC`
+or `local/SmolLM2-1.7B-Instruct-q4f16_1-MLC` to verify the larger catalog
+models (SmolLM2 may need a few Generate again retries and can occasionally
+stop around 17-18 distinct values; set `SMOKE_MIN_CITIES=15` to still verify
+the rest of the path). The mocked CI e2e suite can't catch runtime-only
 WebLLM regressions.
 
 ## Layout

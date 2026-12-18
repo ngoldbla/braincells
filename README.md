@@ -34,10 +34,15 @@ every PR:
   picker also offers models that run entirely on your machine via
   [WebLLM](https://github.com/mlc-ai/web-llm) — Qwen 2.5 0.5B, Qwen 2.5 1.5B,
   SmolLM2 1.7B — with no OpenRouter account, no request budget, and no sheet
-  data leaving the device. The weights download once (0.5–1.8 GB, from
-  Hugging Face's CDN) and are cached by the browser. Adapters without
-  `shader-f16` automatically get a 32-bit compatibility model instead of
-  failing on a shader compile.
+  data leaving the device. The weights download once (0.5-1.8 GB, from
+  Hugging Face's CDN) and are cached by the browser. Verified in a real
+  browser: Qwen 0.5B and Qwen 1.5B fill a 20-row list prompt in one pass and
+  classify sentiment accurately; SmolLM2 1.7B classifies sentiment accurately
+  and fills the 20-city list across up to a few one-click Generate again
+  retries (it can exhaust distinct values around 17-19 in a single pass,
+  with the banner explaining the blanks). Adapters without `shader-f16`
+  automatically get a 32-bit compatibility model instead of failing on a
+  shader compile.
 - **Local server models (zero-key)**: run an OpenAI-compatible server on
   your machine — llama.cpp's `llama-server`, LM Studio, or Ollama — configure
   its URL (and optional API key) in the AI column dialog under *Local server*,
