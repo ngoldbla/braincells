@@ -6,8 +6,9 @@ free models, or a small model running entirely on your own device.
 
 Brain Cells is a static web page with no backend, no accounts, and no
 server-side state. Your sheets live in your browser's own storage (DuckDB-WASM
-persisted to the Origin Private File System, with an IndexedDB snapshot
-fallback where OPFS isn't usable, such as Safari on iPhone). Imports and
+persisted to the Origin Private File System in Chromium/Firefox, and to a
+versioned IndexedDB snapshot on WebKit browsers such as Safari on iPhone,
+where OPFS isn't reliable). Imports and
 exports are parsed and generated client-side. Sheet data only ever goes to OpenRouter —
 if and when you choose to connect it — and in the zero-key on-device mode it
 goes nowhere at all. Nothing you put in a sheet is ever sent to, or stored
@@ -80,11 +81,11 @@ every PR:
   Delete/Backspace, add and rename and delete columns, resize columns (widths
   persist), append rows.
 - **Persist** across browser restarts: the whole database is a single DuckDB
-  file in OPFS. Browsers without usable OPFS (Safari/WebKit on iPhone) keep a
-  versioned IndexedDB snapshot that refreshes on every commit, so sheets and
-  generated cells survive reloads there too. Only if both are unavailable
-  (some private-browsing modes) does the app fall back to memory and tell you
-  your data won't survive the tab.
+  file in OPFS. WebKit browsers (Safari, including every browser on iOS) use
+  a versioned IndexedDB snapshot that refreshes on every commit instead, so
+  sheets and generated cells survive reloads there too. Only if both are
+  unavailable (some private-browsing modes) does the app fall back to memory
+  and tell you your data won't survive the tab.
 - **Export** any sheet as CSV, XLSX, or Parquet, generated in the browser —
   no upload.
 - **Back up and restore**: one click downloads a zip of every sheet as
@@ -144,9 +145,10 @@ machines.
 
 ### Browser requirements
 
-A recent Chrome, Edge, Firefox, or Safari (including iOS Safari). The app
-persists sheets in OPFS where available, and automatically uses an IndexedDB
-snapshot fallback on browsers without usable OPFS (Safari/WebKit on iPhone).
+A recent Chrome, Edge, Firefox, or Safari (including iOS Safari). Chromium and
+Firefox persist sheets in OPFS; WebKit browsers (Safari and every browser on
+iOS) automatically use the IndexedDB snapshot backend because OPFS is not
+reliable there.
 WebAssembly is required for DuckDB. On-device models additionally need WebGPU
 (Chrome and Edge today; the OpenRouter path works everywhere, including from
 the AI column dialog). The DuckDB-WASM

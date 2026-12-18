@@ -1590,6 +1590,54 @@ try {
     ok(
       'real WebKit saves and restores the example sheet via IndexedDB fallback (no OPFS)',
     );
+
+    // 16c. A lingering old tab (or Safari session restore) can hold the OPFS
+    // writer lock. On the IndexedDB path, a new WebKit tab must not be locked
+    // out into an empty in-memory database - it should still save and restore.
+    const lockCtx = await webkitBrowser.newContext();
+    try {
+      const lockPage = await lockCtx.newPage();
+      await lockPage.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+      const lockState = await lockPage.evaluate(async () => {
+        if (!navigator.locks?.request) return 'unsupported';
+        void navigator.locks.request('braincells-db', () => new Promise(() => {}));
+        for (let i = 0; i < 50; i++) {
+          const q = await navigator.locks.query();
+          if (q.held?.some((l) => l.name === 'braincells-db')) return 'held';
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        return 'not-held';
+      });
+      if (lockState === 'unsupported') {
+        console.log('  [skip] WebKit has no Web Locks API; lock scenario not exercised');
+      } else if (lockState !== 'held') {
+        throw new Error(`could not hold braincells-db lock (${lockState})`);
+      } else {
+        const lp = await lockCtx.newPage();
+        await lp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+        await lp.waitForSelector('button:has-text("Try an example")', {
+          timeout: 60000,
+        });
+        await lp.waitForFunction(
+          () =>
+            !document.body.innerText.includes(
+              "doesn't support persistent local storage",
+            ) && !document.body.innerText.includes('already open in another tab'),
+          null,
+          { timeout: 15000 },
+        );
+        await lp.click('button:has-text("Try an example")');
+        await lp.waitForSelector('canvas', { timeout: 30000 });
+        await lp.waitForSelector('text=Ready to try', { timeout: 15000 });
+        await lp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+        await lp.waitForSelector('text=Customer reviews (example)', {
+          timeout: 15000,
+        });
+        ok('WebKit new tab is not locked out by a lingering tab holding the OPFS lock');
+      }
+    } finally {
+      await lockCtx.close();
+    }
   } finally {
     await wctx.close();
   }

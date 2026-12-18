@@ -115,7 +115,9 @@ function SheetView() {
     try {
       const sheet = await getSheet(sheetId);
       if (!sheet) {
-        setError('Sheet not found. It may have been deleted.');
+        setError(
+          'Sheet not found in this browser. Sheets are stored only in the browser where they were created, so this link may be from another browser or device, or the sheet may have been deleted.',
+        );
         return;
       }
       setMeta(sheet);
@@ -368,7 +370,7 @@ function SheetView() {
   if (error) {
     return (
       <ErrorScreen message={error}>
-        <Link href="/" className="text-link underline active:text-link-active">
+        <Link href="/" className="btn-secondary inline-block">
           Back to your sheets
         </Link>
       </ErrorScreen>

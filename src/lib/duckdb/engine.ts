@@ -6,11 +6,11 @@
  * never block the UI thread. This module is the typed main-thread API.
  *
  * The whole database lives in a single OPFS file (`opfs://brain-cells.db`);
- * each sheet is a table plus a row in the `_sheets` catalog table. When OPFS
- * is unavailable (e.g. Safari/WebKit on iOS, private browsing), the engine
- * runs DuckDB in memory but keeps an IndexedDB snapshot of every committed
- * write, or falls back to truly ephemeral memory if IndexedDB is unavailable
- * too. `getEngineMode()` reports which storage ended up in use.
+ * each sheet is a table plus a row in the `_sheets` catalog table. WebKit
+ * browsers (Safari, and every browser on iOS) use the IndexedDB snapshot
+ * backend instead: DuckDB runs in memory and every committed write refreshes
+ * a versioned IndexedDB snapshot. Browsers with neither OPFS nor IndexedDB
+ * fall back to truly ephemeral memory. `getEngineMode()` reports the result.
  */
 import * as duckdb from '@duckdb/duckdb-wasm';
 import { type Table, tableFromIPC, tableToIPC } from 'apache-arrow';
@@ -33,6 +33,7 @@ import {
   ROW_KEY,
   sheetTable,
 } from './sql';
+import { prefersIndexedDbStorage } from './storagePreference';
 import type {
   CellValue,
   ColumnInfo,
@@ -107,8 +108,8 @@ declare global {
    */
   var BRAINCELLS_DUCKDB_EXTENSION_REPO: string | undefined;
   /**
-   * Test hook: skip the OPFS open and exercise the IndexedDB snapshot
-   * fallback path in a browser that does have OPFS (CI runs Chromium).
+   * Test hook: force the IndexedDB snapshot backend in browsers that would
+   * otherwise use OPFS (CI runs Chromium).
    */
   var BRAINCELLS_FORCE_MEMORY_STORAGE: boolean | undefined;
 }
@@ -136,20 +137,35 @@ async function resolveBundle(): Promise<duckdb.DuckDBBundle> {
  * Try to take the cross-tab writer lock. OPFS DuckDB files are single-writer:
  * without this, a second tab's `db.open()` fails and it silently ran
  * in-memory — looking fully functional while every edit was doomed to vanish
- * on close. The lock is held (never released) for the page's lifetime; the
- * browser releases it when the tab goes away.
+ * on close. The lock is held for the page's lifetime, unless OPFS turns out
+ * to be unusable and the tab falls back to IndexedDB (then it is released so
+ * other tabs are not locked out of the fallback).
  */
-async function acquireTabLock(): Promise<boolean> {
+interface TabLock {
+  acquired: boolean;
+  /** Release the lock (used when OPFS turns out to be unusable). */
+  release: () => void;
+}
+
+async function acquireTabLock(): Promise<TabLock> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
-  if (!locks?.request) return true; // no Web Locks API: keep the old behavior
+  // No Web Locks API: keep the old behavior (allow the open).
+  if (!locks?.request) return { acquired: true, release: () => {} };
   return new Promise((resolve) => {
+    let releaseHold: () => void = () => {};
+    const hold = new Promise<void>((r) => {
+      releaseHold = r;
+    });
     locks
       .request(TAB_LOCK_NAME, { ifAvailable: true }, (lock) => {
-        resolve(lock !== null);
+        resolve({
+          acquired: lock !== null,
+          release: () => releaseHold(),
+        });
         if (lock === null) return undefined;
-        return new Promise<void>(() => {}); // hold until the tab closes
+        return hold; // hold until the tab closes or we release it
       })
-      .catch(() => resolve(true));
+      .catch(() => resolve({ acquired: true, release: () => {} }));
   });
 }
 
@@ -234,27 +250,35 @@ async function boot(): Promise<EngineState> {
   URL.revokeObjectURL(workerUrl);
 
   let mode: EngineMode = 'persistent';
-  if (!(await acquireTabLock())) {
-    mode = 'locked';
+  const preferFallback = prefersIndexedDbStorage({
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    hasOpfsDirectory:
+      typeof navigator !== 'undefined' &&
+      typeof navigator.storage?.getDirectory === 'function',
+    forceFallback: Boolean(globalThis.BRAINCELLS_FORCE_MEMORY_STORAGE),
+  });
+  if (preferFallback) {
+    // No OPFS: the cross-tab writer lock only applies to OPFS databases.
+    // Taking it anyway made a lingering tab (e.g. iOS Safari restoring an old
+    // session) lock every new tab into an empty in-memory database, which
+    // then showed "Sheet not found" for sheets already saved in IndexedDB.
+    mode = indexedDbSupported() ? 'indexeddb' : 'memory';
     await db.open({ path: ':memory:' });
   } else {
-    let openedOpfs = false;
-    const opfsLikelySupported =
-      typeof navigator !== 'undefined' &&
-      typeof navigator.storage?.getDirectory === 'function';
-    if (!globalThis.BRAINCELLS_FORCE_MEMORY_STORAGE && opfsLikelySupported) {
+    const lock = await acquireTabLock();
+    if (!lock.acquired) {
+      mode = 'locked';
+      await db.open({ path: ':memory:' });
+    } else {
       try {
         await db.open({ path: DB_PATH, accessMode: duckdb.DuckDBAccessMode.READ_WRITE });
-        openedOpfs = true;
       } catch {
-        // OPFS unavailable (Safari/iOS, private browsing): fall through.
+        // OPFS unavailable (e.g. private browsing): release the lock so
+        // other tabs can use the IndexedDB fallback too.
+        lock.release();
+        mode = indexedDbSupported() ? 'indexeddb' : 'memory';
+        await db.open({ path: ':memory:' });
       }
-    }
-    if (!openedOpfs) {
-      // Prefer the IndexedDB snapshot fallback so sheets still survive reloads;
-      // truly ephemeral memory only if IndexedDB isn't available either.
-      mode = indexedDbSupported() ? 'indexeddb' : 'memory';
-      await db.open({ path: ':memory:' });
     }
   }
 
