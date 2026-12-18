@@ -853,6 +853,49 @@ try {
   fail('mid-run cell painting', e.message);
 }
 
+// 12b2. Stop cancels an in-flight on-device request promptly, and the result
+// banner's Generate again finishes the column once the user is ready.
+try {
+  await page.evaluate(() => {
+    const pending = [];
+    globalThis.__E2E_RELEASE_LOCAL = () => {
+      for (const resolve of pending.splice(0)) resolve();
+    };
+    globalThis.__E2E_LOCAL_GATE = () => new Promise((resolve) => pending.push(resolve));
+  });
+
+  await page.click('button:has-text("AI column")');
+  await page.fill('input[placeholder="sentiment"]', 'stopcol');
+  await page.fill('textarea', 'Echo {{col_a}} until stopped.');
+  await page.selectOption(
+    'select[aria-label="Model"]',
+    'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
+  );
+  await page.selectOption('label:has-text("Rows per request") select', '20');
+  await page.click('button:has-text("Create & generate")');
+  await page.waitForSelector('text=generating rows 1–3 of 3', { timeout: 30000 });
+
+  const stopAt = Date.now();
+  await page.click('button:has-text("Stop")');
+  await page.waitForSelector('text=before you stopped it', { timeout: 10000 });
+  const stopMs = Date.now() - stopAt;
+  if (stopMs > 5000) throw new Error(`Stop took ${stopMs}ms`);
+  ok('Stop cancels an in-flight on-device run and offers Generate again');
+
+  await page.evaluate(() => {
+    globalThis.__E2E_RELEASE_LOCAL?.();
+    delete globalThis.__E2E_LOCAL_GATE;
+  });
+  await page.click('button:has-text("Generate again")');
+  await page.waitForSelector('text=AI column "stopcol": 3 cells generated', {
+    timeout: 60000,
+  });
+  ok('Generate again finishes the column after Stop');
+  await page.click('button:has-text("Dismiss")');
+} catch (e) {
+  fail('Stop and retry', e.message);
+}
+
 // 12c. Phone-width viewport, blank-sheet flow from the bug report: the first
 // AI column on a factory-fresh sheet reuses the empty column A (renamed) so
 // the output lands on screen; a second AI column is appended past the screen
