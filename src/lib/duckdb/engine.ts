@@ -7,11 +7,21 @@
  *
  * The whole database lives in a single OPFS file (`opfs://brain-cells.db`);
  * each sheet is a table plus a row in the `_sheets` catalog table. When OPFS
- * is unavailable (e.g. private browsing on some browsers) the engine falls
- * back to an in-memory database and reports it through `getEngineMode()`.
+ * is unavailable (e.g. Safari/WebKit on iOS, private browsing), the engine
+ * runs DuckDB in memory but keeps an IndexedDB snapshot of every committed
+ * write, or falls back to truly ephemeral memory if IndexedDB is unavailable
+ * too. `getEngineMode()` reports which storage ended up in use.
  */
 import * as duckdb from '@duckdb/duckdb-wasm';
-import type { Table } from 'apache-arrow';
+import { type Table, tableFromIPC, tableToIPC } from 'apache-arrow';
+import {
+  FALLBACK_VERSION,
+  type FallbackSheet,
+  type FallbackSnapshot,
+  indexedDbSupported,
+  readFallbackSnapshot,
+  writeFallbackSnapshot,
+} from './idbSnapshot';
 import {
   allDefaultColumnNames,
   defaultColumnName,
@@ -45,11 +55,14 @@ const TAB_LOCK_NAME = 'braincells-db';
 /**
  * How the engine's storage ended up:
  * - 'persistent': the OPFS database is open; data survives the tab.
- * - 'memory': OPFS is unavailable (e.g. private browsing); data is ephemeral.
+ * - 'indexeddb': OPFS is unavailable, but sheets are snapshotted to
+ *   IndexedDB after writes, so they survive reloads/tab eviction.
+ * - 'memory': neither OPFS nor IndexedDB is usable (e.g. private browsing);
+ *   data is ephemeral.
  * - 'locked': another tab already owns the OPFS database, so this tab runs
  *   in-memory. Data typed here is ephemeral AND invisible to the other tab.
  */
-export type EngineMode = 'persistent' | 'memory' | 'locked';
+export type EngineMode = 'persistent' | 'indexeddb' | 'memory' | 'locked';
 
 interface EngineState {
   db: duckdb.AsyncDuckDB;
@@ -93,6 +106,11 @@ declare global {
    * parquet.duckdb_extension.wasm` and point this at `{repo}`.
    */
   var BRAINCELLS_DUCKDB_EXTENSION_REPO: string | undefined;
+  /**
+   * Test hook: skip the OPFS open and exercise the IndexedDB snapshot
+   * fallback path in a browser that does have OPFS (CI runs Chromium).
+   */
+  var BRAINCELLS_FORCE_MEMORY_STORAGE: boolean | undefined;
 }
 
 function sameOriginBundles(): duckdb.DuckDBBundles {
@@ -180,8 +198,35 @@ async function boot(): Promise<EngineState> {
   // Wrap the worker script in a same-origin blob that importScripts() it —
   // the documented duckdb-wasm pattern. Works for our same-origin default
   // and keeps the BRAINCELLS_DUCKDB_BUNDLES override free to point at a CDN.
+  //
+  // Safari/WebKit workers have historically not exposed the OPFS constructors
+  // as globals (`FileSystemSyncAccessHandle` / `FileSystemFileHandle`), and
+  // duckdb-wasm 1.32 checks `instanceof` on them in dropFile() — which made
+  // even ordinary CSV imports throw after falling back to memory. Define
+  // duck-typed placeholders only where the worker lacks the real globals.
+  const polyfill = `
+    if (typeof self.FileSystemSyncAccessHandle === 'undefined') {
+      self.FileSystemSyncAccessHandle = class FileSystemSyncAccessHandle {
+        static [Symbol.hasInstance](value) {
+          return !!value && typeof value.getSize === 'function' &&
+            typeof value.read === 'function' && typeof value.write === 'function' &&
+            typeof value.truncate === 'function';
+        }
+      };
+    }
+    if (typeof self.FileSystemFileHandle === 'undefined') {
+      self.FileSystemFileHandle = class FileSystemFileHandle {
+        static [Symbol.hasInstance](value) {
+          return !!value && typeof value.createSyncAccessHandle === 'function' &&
+            typeof value.getFile === 'function';
+        }
+      };
+    }
+  `;
   const workerUrl = URL.createObjectURL(
-    new Blob([`importScripts("${bundle.mainWorker}");`], { type: 'text/javascript' }),
+    new Blob([`${polyfill}\nimportScripts(${JSON.stringify(bundle.mainWorker)});`], {
+      type: 'text/javascript',
+    }),
   );
   const worker = new Worker(workerUrl);
   const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
@@ -193,10 +238,22 @@ async function boot(): Promise<EngineState> {
     mode = 'locked';
     await db.open({ path: ':memory:' });
   } else {
-    try {
-      await db.open({ path: DB_PATH, accessMode: duckdb.DuckDBAccessMode.READ_WRITE });
-    } catch {
-      mode = 'memory';
+    let openedOpfs = false;
+    const opfsLikelySupported =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.storage?.getDirectory === 'function';
+    if (!globalThis.BRAINCELLS_FORCE_MEMORY_STORAGE && opfsLikelySupported) {
+      try {
+        await db.open({ path: DB_PATH, accessMode: duckdb.DuckDBAccessMode.READ_WRITE });
+        openedOpfs = true;
+      } catch {
+        // OPFS unavailable (Safari/iOS, private browsing): fall through.
+      }
+    }
+    if (!openedOpfs) {
+      // Prefer the IndexedDB snapshot fallback so sheets still survive reloads;
+      // truly ephemeral memory only if IndexedDB isn't available either.
+      mode = indexedDbSupported() ? 'indexeddb' : 'memory';
       await db.open({ path: ':memory:' });
     }
   }
@@ -252,6 +309,19 @@ async function boot(): Promise<EngineState> {
     )
   `);
   await migrateSchema(conn);
+  if (mode === 'indexeddb') {
+    try {
+      const snapshot = await readFallbackSnapshot();
+      if (snapshot && snapshot.sheets.length > 0) {
+        await restoreFallbackSnapshot(db, conn, snapshot);
+        // The memory DB now reflects the snapshot; mark no pending flush.
+        checkpointPending = false;
+      }
+    } catch (err) {
+      mode = 'memory';
+      console.warn('Could not restore compatibility storage:', err);
+    }
+  }
   registerFlushOnHide();
   return { db, conn, mode };
 }
@@ -274,9 +344,10 @@ export async function getEngineMode(): Promise<EngineMode> {
   return (await getState()).mode;
 }
 
-/** True once the engine opened its OPFS-backed database (vs in-memory fallback). */
+/** True when sheets survive closing the tab (OPFS, or the IndexedDB fallback). */
 export async function isPersistent(): Promise<boolean> {
-  return (await getState()).mode === 'persistent';
+  const mode = (await getState()).mode;
+  return mode === 'persistent' || mode === 'indexeddb';
 }
 
 /**
@@ -352,7 +423,7 @@ async function flushScheduledCheckpoint(state: EngineState): Promise<void> {
   if (!checkpointPending) return;
   checkpointPending = false;
   try {
-    await state.conn.query('CHECKPOINT');
+    await persistChanges(state);
   } catch (err) {
     checkpointPending = true; // retry on the next write or flush
     notifyEngineIssue(
@@ -363,14 +434,161 @@ async function flushScheduledCheckpoint(state: EngineState): Promise<void> {
   }
 }
 
-/** Flush WAL to the OPFS file now; failures propagate to the caller. */
+/** Flush WAL to the OPFS file now (or refresh the IndexedDB snapshot). */
 async function checkpointNow(state: EngineState): Promise<void> {
   checkpointPending = false;
   if (checkpointTimer !== null) {
     clearTimeout(checkpointTimer);
     checkpointTimer = null;
   }
+  await persistChanges(state);
+}
+
+async function persistChanges(state: EngineState): Promise<void> {
+  if (state.mode === 'indexeddb') {
+    await writeFallbackSnapshot(await buildFallbackSnapshot(state));
+    return;
+  }
   await state.conn.query('CHECKPOINT');
+}
+
+/** Serialize the whole database as Arrow IPC tables + catalog metadata. */
+async function buildFallbackSnapshot(state: EngineState): Promise<FallbackSnapshot> {
+  const { conn } = state;
+  const sheetInfo = tableToRows(
+    await conn.query(
+      `SELECT id, name, CAST(created_at AS VARCHAR) AS created_at,
+              CAST(updated_at AS VARCHAR) AS updated_at
+       FROM _sheets ORDER BY updated_at DESC`,
+    ),
+  ).rows;
+  const colRows = tableToRows(
+    await conn.query(`SELECT sheet_id, name, width, kind, prompt, model FROM _columns`),
+  ).rows;
+  const jobRows = tableToRows(
+    await conn.query(
+      `SELECT sheet_id, column_name, status, batch_size FROM _jobs ORDER BY updated_at`,
+    ),
+  ).rows;
+  const valRows = tableToRows(
+    await conn.query(
+      `SELECT sheet_id, column_name, row_id FROM _validations
+       ORDER BY sheet_id, column_name, row_id`,
+    ),
+  ).rows;
+
+  const columnsBySheet = new Map<string, ColumnMeta[]>();
+  for (const [sheetId, name, width, kind, prompt, model] of colRows) {
+    const key = String(sheetId);
+    const list = columnsBySheet.get(key) ?? [];
+    list.push({
+      name: String(name),
+      width: width === null ? null : Number(width),
+      kind: kind === 'ai' ? 'ai' : 'static',
+      prompt: prompt === null ? null : String(prompt),
+      model: model === null ? null : String(model),
+    });
+    columnsBySheet.set(key, list);
+  }
+  const jobsBySheet = new Map<string, GenerationJob[]>();
+  for (const [sheetId, column, status, batchSize] of jobRows) {
+    const key = String(sheetId);
+    const list = jobsBySheet.get(key) ?? [];
+    list.push({
+      column: String(column),
+      status:
+        status === 'done' || status === 'stopped' ? (status as JobStatus) : 'queued',
+      batchSize: Math.max(1, Number(batchSize) || 1),
+    });
+    jobsBySheet.set(key, list);
+  }
+  const validationsBySheet = new Map<string, Map<string, number[]>>();
+  for (const [sheetId, column, rowId] of valRows) {
+    const key = String(sheetId);
+    const byColumn = validationsBySheet.get(key) ?? new Map<string, number[]>();
+    const colName = String(column);
+    const ids = byColumn.get(colName) ?? [];
+    ids.push(Number(rowId));
+    byColumn.set(colName, ids);
+    validationsBySheet.set(key, byColumn);
+  }
+
+  const sheets: FallbackSheet[] = [];
+  for (const [id, name, createdAt, updatedAt] of sheetInfo) {
+    const sheetId = String(id);
+    const table = await conn.query(
+      `SELECT * FROM ${ident(sheetTable(sheetId))} ORDER BY ${ident(ROW_KEY)}`,
+    );
+    const encoded = tableToIPC(table);
+    const arrow = new Uint8Array(encoded.byteLength);
+    arrow.set(encoded);
+    const validations: ColumnValidations[] = [
+      ...(validationsBySheet.get(sheetId)?.entries() ?? []),
+    ].map(([column, rowIds]) => ({ column, rowIds }));
+    sheets.push({
+      id: sheetId,
+      name: String(name),
+      createdAt: createdAt === null ? undefined : String(createdAt),
+      updatedAt: updatedAt === null ? undefined : String(updatedAt),
+      arrow,
+      columns: columnsBySheet.get(sheetId) ?? [],
+      jobs: jobsBySheet.get(sheetId) ?? [],
+      validations,
+    });
+  }
+  return { version: FALLBACK_VERSION, savedAt: Date.now(), sheets };
+}
+
+/** Rebuild the in-memory database from a validated IndexedDB snapshot. */
+async function restoreFallbackSnapshot(
+  _db: duckdb.AsyncDuckDB,
+  conn: duckdb.AsyncDuckDBConnection,
+  snapshot: FallbackSnapshot,
+): Promise<void> {
+  await withTransaction(conn, async () => {
+    for (const sheet of snapshot.sheets) {
+      const id = sheet.id;
+      const table = tableFromIPC(sheet.arrow);
+      await conn.insertArrowTable(table, { name: sheetTable(id), create: true });
+      const createdAt = sheet.createdAt
+        ? `${lit(sheet.createdAt)}::TIMESTAMP`
+        : 'current_timestamp';
+      const updatedAt = sheet.updatedAt
+        ? `${lit(sheet.updatedAt)}::TIMESTAMP`
+        : 'current_timestamp';
+      await conn.query(
+        `INSERT INTO _sheets (id, name, created_at, updated_at)
+         VALUES (${lit(id)}, ${lit(sheet.name)}, ${createdAt}, ${updatedAt})`,
+      );
+      for (const meta of sheet.columns) {
+        await conn.query(
+          `INSERT OR REPLACE INTO _columns (sheet_id, name, width, kind, prompt, model)
+           VALUES (${lit(id)}, ${lit(meta.name)},
+                   ${meta.width === null ? 'NULL' : Math.floor(meta.width)},
+                   ${lit(meta.kind === 'ai' ? 'ai' : 'static')},
+                   ${meta.prompt === null ? 'NULL' : lit(meta.prompt)},
+                   ${meta.model === null ? 'NULL' : lit(meta.model)})`,
+        );
+      }
+      for (const job of sheet.jobs) {
+        const status =
+          job.status === 'done' || job.status === 'stopped' ? job.status : 'queued';
+        await conn.query(
+          `INSERT INTO _jobs (sheet_id, column_name, status, batch_size)
+           VALUES (${lit(id)}, ${lit(job.column)}, ${lit(status)},
+                   ${Math.max(1, Math.floor(job.batchSize || 1))})`,
+        );
+      }
+      for (const validation of sheet.validations) {
+        for (const rowId of validation.rowIds) {
+          await conn.query(
+            `INSERT INTO _validations (sheet_id, column_name, row_id)
+             VALUES (${lit(id)}, ${lit(validation.column)}, ${Math.floor(rowId)})`,
+          );
+        }
+      }
+    }
+  });
 }
 
 /** Debounce-safe durability at tab close: flush when the page hides. */

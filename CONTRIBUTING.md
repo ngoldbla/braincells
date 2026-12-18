@@ -61,8 +61,10 @@ GitHub Release. **Don't hand-edit `version` in `package.json`** — the release
 job owns it.
 
 If Playwright complains about a missing browser, run
-`pnpm exec playwright install chromium`, or point the suite at an existing
-binary with `E2E_CHROMIUM=/path/to/chrome node e2e/verify.mjs`.
+`pnpm exec playwright install chromium webkit`, or point the suite at an
+existing Chrome binary with `E2E_CHROMIUM=/path/to/chrome node e2e/verify.mjs`.
+The suite includes a real WebKit check for the no-OPFS IndexedDB persistence
+fallback (Safari/iPhone behavior).
 
 After changing the on-device (`src/lib/ai/local.ts`) or generation path, also
 run the real-model smoke test on a WebGPU machine: `pnpm build && pnpm smoke:local`

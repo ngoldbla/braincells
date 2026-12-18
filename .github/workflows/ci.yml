@@ -35,8 +35,8 @@ jobs:
       - name: Build (static export)
         run: pnpm build
 
-      - name: Install Playwright Chromium
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Install Playwright Chromium and WebKit
+        run: pnpm exec playwright install --with-deps chromium webkit
 
       - name: Cache DuckDB Parquet extension
         uses: actions/cache@v4

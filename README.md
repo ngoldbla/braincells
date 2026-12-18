@@ -6,8 +6,9 @@ free models, or a small model running entirely on your own device.
 
 Brain Cells is a static web page with no backend, no accounts, and no
 server-side state. Your sheets live in your browser's own storage (DuckDB-WASM
-persisted to the Origin Private File System), and imports and exports are
-parsed and generated client-side. Sheet data only ever goes to OpenRouter —
+persisted to the Origin Private File System, with an IndexedDB snapshot
+fallback where OPFS isn't usable, such as Safari on iPhone). Imports and
+exports are parsed and generated client-side. Sheet data only ever goes to OpenRouter —
 if and when you choose to connect it — and in the zero-key on-device mode it
 goes nowhere at all. Nothing you put in a sheet is ever sent to, or stored
 by, anything we operate, because there is nothing we operate.
@@ -79,8 +80,11 @@ every PR:
   Delete/Backspace, add and rename and delete columns, resize columns (widths
   persist), append rows.
 - **Persist** across browser restarts: the whole database is a single DuckDB
-  file in OPFS. If OPFS is unavailable (some private-browsing modes), the app
-  falls back to in-memory and tells you your data won't survive the tab.
+  file in OPFS. Browsers without usable OPFS (Safari/WebKit on iPhone) keep a
+  versioned IndexedDB snapshot that refreshes on every commit, so sheets and
+  generated cells survive reloads there too. Only if both are unavailable
+  (some private-browsing modes) does the app fall back to memory and tell you
+  your data won't survive the tab.
 - **Export** any sheet as CSV, XLSX, or Parquet, generated in the browser —
   no upload.
 - **Back up and restore**: one click downloads a zip of every sheet as
@@ -140,10 +144,12 @@ machines.
 
 ### Browser requirements
 
-A recent Chrome, Edge, Firefox, or Safari. The app needs OPFS for
-persistence (without it, sheets work but don't survive the tab) and
-WebAssembly for DuckDB. On-device models additionally need WebGPU (Chrome
-and Edge today; the OpenRouter path works everywhere). The DuckDB-WASM
+A recent Chrome, Edge, Firefox, or Safari (including iOS Safari). The app
+persists sheets in OPFS where available, and automatically uses an IndexedDB
+snapshot fallback on browsers without usable OPFS (Safari/WebKit on iPhone).
+WebAssembly is required for DuckDB. On-device models additionally need WebGPU
+(Chrome and Edge today; the OpenRouter path works everywhere, including from
+the AI column dialog). The DuckDB-WASM
 runtime is served from the app's own origin (staged from the pinned npm
 package at build time — no runtime CDN); DuckDB's Parquet extension loads
 from extensions.duckdb.org, and on-device model assets from Hugging Face's

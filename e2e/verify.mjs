@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, 'out');
@@ -1461,6 +1461,142 @@ try {
   }
 } catch (e) {
   fail('in-dialog OpenRouter connect flow', e.message);
+}
+
+// 16. Compatibility storage (browsers without OPFS): simulate OPFS failure
+// in Chromium and prove sheets, generated cells, and AI column metadata are
+// restored from the IndexedDB snapshot across reload — no "Sheet not found".
+try {
+  const fallbackCtx = await browser.newContext({ acceptDownloads: true });
+  const fp = await fallbackCtx.newPage();
+  try {
+    await fp.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+      globalThis.BRAINCELLS_FORCE_MEMORY_STORAGE = true;
+      globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+        onProgress('preparing on-device model — 100%');
+        return {
+          complete: async ({ prompt }) => {
+            const rowsMatch = prompt.match(/# Rows\n(\[.*\])\s*$/s);
+            if (rowsMatch) {
+              return JSON.stringify(
+                JSON.parse(rowsMatch[1]).map((row) =>
+                  row.review ? `fallback:${row.review}` : 'fallback:?',
+                ),
+              );
+            }
+            return 'fallback:single';
+          },
+        };
+      };
+    });
+    await fp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await fp.waitForSelector('button:has-text("Try an example")', {
+      timeout: 60000,
+    });
+    await fp.waitForFunction(
+      () => !document.body.innerText.includes("doesn't support persistent local storage"),
+      null,
+      { timeout: 15000 },
+    );
+    await fp.click('button:has-text("Try an example")');
+    await fp.waitForSelector('text=Ready to try', { timeout: 30000 });
+    await fp.selectOption(
+      'select[aria-label="Model"]',
+      'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
+    );
+    await fp.click('button:has-text("Create & generate")');
+    await fp.waitForSelector('text=AI column "sentiment": 8 cells generated', {
+      timeout: 60000,
+    });
+    ok('compatibility storage: home shows no OPFS error and generation runs');
+
+    // Immediate reload: the generated cells and column metadata must be
+    // restored from IndexedDB rather than showing "Sheet not found".
+    await fp.reload({ waitUntil: 'networkidle' });
+    await fp.waitForSelector('canvas', { timeout: 30000 });
+    if ((await fp.locator('body').innerText()).includes('Sheet not found')) {
+      throw new Error('sheet disappeared after reload in compatibility storage');
+    }
+    const [dl] = await Promise.all([
+      fp.waitForEvent('download', { timeout: 30000 }),
+      fp.click('button.uppercase:has-text("csv")'),
+    ]);
+    const csv = fs.readFileSync(await dl.path(), 'utf8');
+    const lines = csv.trim().split(/\r?\n/);
+    if (lines.length !== 9 || !lines[0].includes('sentiment')) {
+      throw new Error(`restored CSV missing sentiment:\n${csv}`);
+    }
+    if ((csv.match(/fallback:/g) ?? []).length !== 8) {
+      throw new Error(`restored CSV missing generated cells:\n${csv}`);
+    }
+    // Column metadata (AI config) should survive too: the dialog still
+    // offers the generated column and the sheet remains editable.
+    await fp.click('button:has-text("AI column")');
+    await fp.waitForSelector('button[title^="Insert {{sentiment}}"]', {
+      timeout: 10000,
+    });
+    ok('compatibility storage: generated cells and column metadata restore after reload');
+  } finally {
+    await fallbackCtx.close();
+  }
+} catch (e) {
+  fail('compatibility storage fallback', e.message);
+}
+
+// 16b. Real WebKit (the iPhone Safari engine): no OPFS, no WebGPU — the
+// fallback must still carry a first-run example sheet across a reload and
+// export its rows after restore, with no polyfill/import errors.
+let webkitBrowser = null;
+try {
+  webkitBrowser = await webkit.launch();
+  const wctx = await webkitBrowser.newContext({ acceptDownloads: true });
+  const wp = await wctx.newPage();
+  try {
+    await wp.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+    });
+    await wp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await wp.waitForSelector('button:has-text("Try an example")', {
+      timeout: 60000,
+    });
+    await wp.waitForFunction(
+      () => !document.body.innerText.includes("doesn't support persistent local storage"),
+      null,
+      { timeout: 15000 },
+    );
+    await wp.click('button:has-text("Try an example")');
+    await wp.waitForSelector('canvas', { timeout: 30000 });
+    await wp.waitForSelector('text=Ready to try', { timeout: 15000 });
+    const preset = await wp.locator('input[placeholder="sentiment"]').inputValue();
+    if (preset !== 'sentiment') {
+      throw new Error(`WebKit example preset wrong: "${preset}"`);
+    }
+    await wp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await wp.waitForSelector('text=Customer reviews (example)', {
+      timeout: 15000,
+    });
+    await wp.click('text=Customer reviews (example)');
+    await wp.waitForSelector('canvas', { timeout: 30000 });
+    const [dl] = await Promise.all([
+      wp.waitForEvent('download', { timeout: 30000 }),
+      wp.click('button.uppercase:has-text("csv")'),
+    ]);
+    const csv = fs.readFileSync(await dl.path(), 'utf8');
+    const lines = csv.trim().split(/\r?\n/);
+    if (lines.length !== 9 || !lines[0].includes('review')) {
+      throw new Error(`WebKit restored sheet wrong:\n${csv.slice(0, 300)}`);
+    }
+    ok(
+      'real WebKit saves and restores the example sheet via IndexedDB fallback (no OPFS)',
+    );
+  } finally {
+    await wctx.close();
+  }
+} catch (e) {
+  fail('WebKit compatibility storage', e.message);
+} finally {
+  if (webkitBrowser) await webkitBrowser.close();
 }
 
 // --- teardown & summary -----------------------------------------------------
