@@ -1,8 +1,10 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { HomeShowcase } from '@/components/HomeShowcase';
 import { ImportDropzone, type ImportDropzoneHandle } from '@/components/ImportDropzone';
 import { ConfirmDialog, TextPromptDialog } from '@/components/Modal';
 import { OpenRouterCard } from '@/components/OpenRouterCard';
@@ -25,7 +27,11 @@ import {
   subscribeEngineIssues,
 } from '@/lib/duckdb/engine';
 import type { SheetInfo } from '@/lib/duckdb/types';
-import { EXAMPLE_SHEET_NAME, exampleSheetFile } from '@/lib/example';
+import {
+  DEFAULT_EXAMPLE,
+  type ExampleTemplate,
+  exampleTemplateFile,
+} from '@/lib/exampleTemplates';
 import { downloadBytes, formatBytes, formatCount } from '@/lib/format';
 
 export default function HomePage() {
@@ -86,16 +92,20 @@ export default function HomePage() {
     });
 
   // First run without hunting for a file: create a fresh example sheet and
-  // open it with the Classify starter pre-filled in the AI column dialog.
-  const handleExample = () =>
-    run('example', async () => {
+  // open it with the matching starter pre-filled in the AI column dialog.
+  const openTemplate = (
+    template: ExampleTemplate,
+    busyLabel = `example-${template.id}`,
+  ) =>
+    run(busyLabel, async () => {
       const existing = await listSheets();
       const names = new Set(existing.map((s) => s.name));
-      let name = EXAMPLE_SHEET_NAME;
-      for (let n = 2; names.has(name); n++) name = `${EXAMPLE_SHEET_NAME} ${n}`;
-      const [id] = await importFile(exampleSheetFile(name));
-      router.push(`/sheet/?id=${id}&starter=classify`);
+      let name = template.sheetName;
+      for (let n = 2; names.has(name); n++) name = `${template.sheetName} ${n}`;
+      const [id] = await importFile(exampleTemplateFile(template, name));
+      router.push(`/sheet/?id=${id}&example=${template.id}`);
     });
+  const handleExample = () => openTemplate(DEFAULT_EXAMPLE, 'example');
 
   const handleBackup = () =>
     run('backup', async () => {
@@ -212,9 +222,9 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Hero poster */}
-        <header className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 px-6 py-20 md:grid-cols-[1.4fr_1fr] md:py-28">
-          <div>
+        {/* Hero */}
+        <header className="mx-auto max-w-6xl px-6 pt-12 pb-8 md:pt-16 md:pb-10">
+          <div className="max-w-4xl">
             <p className="text-[11px] font-medium uppercase tracking-[0.28em] text-muted">
               <span className="mr-2 inline-block h-2 w-2 translate-y-px bg-accent-cobalt" />
               Free &amp; open-source AI spreadsheet
@@ -268,49 +278,61 @@ export default function HomePage() {
               </button>
             </div>
             <p className="mt-5 max-w-xl text-sm leading-relaxed tracking-[0.16px] text-muted">
-              <span className="font-medium text-ink">Try an example</span> opens 8
-              customer reviews and a quick 4-step guide. Step 1 is choosing where AI runs:
-              a small on-device model loads into this browser on first use (~0.3 GB,
-              temporary cache — no key needed), or bring your own endpoint — connect
-              OpenRouter, run a local Ollama or LM Studio server, or paste a free Google
+              <span className="font-medium text-ink">Try an example</span>&nbsp;opens 8
+              customer reviews and a quick 4-step guide. A working model is picked for
+              you: the default on-device model loads into this browser on first use (~0.3
+              GB, temporary cache — no key needed), or use OpenRouter&rsquo;s free tier, a
+              local Ollama / LM Studio server (detected automatically), or a free Google
               Gemini or Groq key.
             </p>
             <p className="mt-4 text-[11px] font-medium uppercase tracking-[0.2em] text-muted">
               No sign-up · Works offline · Scales to 100k rows
             </p>
           </div>
-
-          {/* Decorative "cells" motif */}
-          <div aria-hidden className="hidden md:block">
-            <div className="grid grid-cols-4 border-t border-l border-ink">
-              {[
-                { id: 'a1', bg: 'bg-canvas', glyph: '✨' },
-                { id: 'b1', bg: 'bg-accent-cobalt' },
-                { id: 'c1', bg: 'bg-canvas' },
-                { id: 'd1', bg: 'bg-accent-tangerine' },
-                { id: 'a2', bg: 'bg-accent-lime' },
-                { id: 'b2', bg: 'bg-canvas' },
-                { id: 'c2', bg: 'bg-accent-magenta' },
-                { id: 'd2', bg: 'bg-canvas' },
-                { id: 'a3', bg: 'bg-canvas' },
-                { id: 'b3', bg: 'bg-accent-sunshine' },
-                { id: 'c3', bg: 'bg-canvas' },
-                { id: 'd3', bg: 'bg-canvas' },
-                { id: 'a4', bg: 'bg-accent-tangerine' },
-                { id: 'b4', bg: 'bg-canvas' },
-                { id: 'c4', bg: 'bg-accent-cobalt' },
-                { id: 'd4', bg: 'bg-canvas' },
-              ].map((cell) => (
-                <div
-                  key={cell.id}
-                  className={`flex aspect-square items-center justify-center border-r border-b border-ink text-lg ${cell.bg}`}
-                >
-                  {cell.glyph ?? ''}
-                </div>
-              ))}
-            </div>
-          </div>
         </header>
+
+        {/* Actual app screenshot */}
+        <section
+          aria-label="Brain Cells in action"
+          className="mx-auto max-w-6xl px-6 pb-16 md:pb-20"
+        >
+          <figure className="border-2 border-ink bg-canvas">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b-2 border-ink bg-[#ffc93c] px-3 py-2 text-[11px] font-medium tracking-[0.18em] text-[#1a1a1a] uppercase">
+              <span className="flex items-center gap-2">
+                <span className="flex gap-0.5" aria-hidden>
+                  {[
+                    'bg-[#1a1a1a]',
+                    'bg-accent-cobalt',
+                    'bg-accent-tangerine',
+                    'bg-[#fbfaf7]',
+                  ].map((fill) => (
+                    <span
+                      key={fill}
+                      className={`inline-block h-2.5 w-2.5 border border-[#1a1a1a] ${fill}`}
+                    />
+                  ))}
+                </span>
+                Actual app · Customer reviews example
+              </span>
+              <span>8 rows → sentiment column, filled by AI</span>
+            </div>
+            <Image
+              src="/showcase/hero.png"
+              alt="Brain Cells open on the 8-row customer reviews example sheet: an AI column has filled a sentiment column reading positive, negative, or mixed for every row."
+              width={2400}
+              height={1200}
+              sizes="(max-width: 1152px) 100vw, 1152px"
+              className="block h-auto w-full"
+            />
+          </figure>
+          <figcaption className="mt-3 max-w-3xl text-sm leading-relaxed tracking-[0.16px] text-muted">
+            Captured from the real app after one click on Create &amp; generate on the
+            example sheet. Open it yourself with Try an example, or swap in your own CSV,
+            Excel, or pasted table and describe the column you need.
+          </figcaption>
+        </section>
+
+        <HomeShowcase busy={busy} onTry={(template) => void openTemplate(template)} />
 
         {/* Manifesto band — the maximalist color moment (fixed cobalt) */}
         <section className="border-y-2 border-ink bg-[#2d5bff] text-[#fbfaf7]">
@@ -330,7 +352,7 @@ export default function HomePage() {
                 },
                 {
                   h: 'Free & open source',
-                  p: 'Apache-2.0. Use free OpenRouter models, or run fully on-device with WebLLM — zero keys, zero cost.',
+                  p: 'Apache-2.0. Run fully on-device with WebLLM, let it auto-detect a local Ollama or LM Studio server, or connect free OpenRouter, Gemini, or Groq models — zero keys required to start.',
                 },
               ].map((col) => (
                 <div key={col.h} className="bg-[#2d5bff] p-6">
@@ -345,9 +367,16 @@ export default function HomePage() {
         </section>
 
         {/* Workspace / dashboard */}
-        <section className="mx-auto max-w-6xl px-6 py-20">
+        <section
+          id="your-sheets"
+          aria-labelledby="your-sheets-heading"
+          className="mx-auto max-w-6xl px-6 py-20"
+        >
           <div className="flex items-baseline justify-between gap-4">
-            <h2 className="text-[11px] font-medium uppercase tracking-[0.28em] text-muted">
+            <h2
+              id="your-sheets-heading"
+              className="text-[11px] font-medium uppercase tracking-[0.28em] text-muted"
+            >
               Your sheets
             </h2>
             {sheets !== null && sheets.length > 0 && (

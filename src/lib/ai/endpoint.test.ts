@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   completeViaEndpoint,
   DEFAULT_ENDPOINT_URL,
+  detectLocalServer,
   ENDPOINT_MODEL_PREFIX,
   endpointHeaders,
   endpointModelId,
   isEndpointModel,
+  LOCAL_SERVER_CANDIDATES,
   listEndpointModels,
   normalizeEndpointUrl,
 } from './endpoint';
@@ -81,6 +83,67 @@ describe('listEndpointModels', () => {
     await expect(listEndpointModels(DEFAULT_ENDPOINT_URL, fetchMock)).rejects.toThrow(
       '503',
     );
+  });
+});
+
+describe('detectLocalServer', () => {
+  it('finds a running Ollama server without configuration', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.startsWith('http://localhost:11434/v1')) {
+        return new Response(JSON.stringify({ data: [{ id: 'llama3.2' }] }), {
+          status: 200,
+        });
+      }
+      throw new TypeError('connection refused');
+    });
+    const found = await detectLocalServer(DEFAULT_ENDPOINT_URL, fetchMock, null);
+    expect(found).toEqual({
+      url: 'http://localhost:11434/v1',
+      models: ['llama3.2'],
+    });
+    const probed = fetchMock.mock.calls.map((call) => String(call[0]));
+    for (const candidate of LOCAL_SERVER_CANDIDATES) {
+      expect(probed).toContain(`${candidate}/models`);
+    }
+  });
+
+  it('prefers the saved server URL when several answer', async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ data: [{ id: 'saved-model' }] }), { status: 200 }),
+    );
+    const found = await detectLocalServer('http://localhost:9999/v1', fetchMock, null);
+    expect(found?.url).toBe('http://localhost:9999/v1');
+    expect(found?.models).toEqual(['saved-model']);
+  });
+
+  it('only sends the saved bearer key to the saved URL, not the other ports', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.startsWith('http://localhost:11434/v1')) {
+        return new Response(JSON.stringify({ data: [{ id: 'llama3.2' }] }), {
+          status: 200,
+        });
+      }
+      throw new TypeError('connection refused');
+    });
+    await detectLocalServer('http://localhost:11434/v1', fetchMock, 'local-secret');
+    const withAuth = fetchMock.mock.calls.filter((call) => {
+      const headers = call[1]?.headers as Record<string, string> | undefined;
+      return headers?.Authorization === 'Bearer local-secret';
+    });
+    expect(withAuth.length).toBe(1);
+    expect(String(withAuth[0]?.[0])).toBe('http://localhost:11434/v1/models');
+  });
+
+  it('returns null when no local server responds', async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError('connection refused');
+    });
+    await expect(
+      detectLocalServer(DEFAULT_ENDPOINT_URL, fetchMock, null),
+    ).resolves.toBeNull();
   });
 });
 

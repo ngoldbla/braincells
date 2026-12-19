@@ -44,6 +44,7 @@ import {
   upsertJob,
 } from '@/lib/duckdb/engine';
 import type { ColumnInfo, ColumnMeta, ExportFormat, SheetMeta } from '@/lib/duckdb/types';
+import { exampleTemplatePreset } from '@/lib/exampleTemplates';
 import { downloadBytes, formatCount } from '@/lib/format';
 import { hasSeenGuide } from '@/lib/guide';
 import { getStoredKey, startConnect } from '@/lib/openrouter/connection';
@@ -69,9 +70,11 @@ const EXPORT_LABEL: Record<ExportFormat, string> = {
 function SheetView() {
   const searchParams = useSearchParams();
   const sheetId = searchParams.get('id');
-  // One-shot deep links: ?starter=classify pre-fills a new AI column dialog
-  // (the first-run example), ?ai=1 just opens it (returning from OpenRouter).
+  // One-shot deep links: ?example=<id> imports-ready example presets (the
+  // home-page gallery), ?starter=classify pre-fills a generic starter,
+  // ?ai=1 just opens the dialog (returning from OpenRouter).
   const requestedStarter = searchParams.get('starter');
+  const requestedExample = searchParams.get('example');
   const requestedAi = searchParams.get('ai') === '1';
   const [meta, setMeta] = useState<SheetMeta | null>(null);
   const [columns, setColumns] = useState<ColumnInfo[] | null>(null);
@@ -180,10 +183,11 @@ function SheetView() {
   useEffect(() => {
     if (autoDialogRef.current || !sheetId || !columns || columns.length === 0) return;
     if (!guideChecked || guideOpen) return;
-    if (requestedStarter === null && !requestedAi) return;
+    if (requestedStarter === null && requestedExample === null && !requestedAi) return;
     autoDialogRef.current = true;
     const draft = requestedAi ? takeDialogDraft() : null;
     const starter = requestedStarter ? starterPreset(columns, requestedStarter) : null;
+    const example = exampleTemplatePreset(requestedExample);
     let preset:
       | { name: string; template: string; note?: string; starterId?: StarterId }
       | undefined;
@@ -200,6 +204,8 @@ function SheetView() {
         starterId: starter.id,
         note: `Ready to try: the ${starter.label} starter is pre-filled. Click Create & generate to fill the ${starter.name} column, or edit the prompt first.`,
       };
+    } else if (example) {
+      preset = example;
     }
     setDialog({ kind: 'ai-column', preset });
     // Strip the one-shot params without a Next navigation. router.replace()
@@ -208,9 +214,18 @@ function SheetView() {
     // opened and discarding the prefilled starter.
     const clean = new URL(window.location.href);
     clean.searchParams.delete('starter');
+    clean.searchParams.delete('example');
     clean.searchParams.delete('ai');
     window.history.replaceState(window.history.state, '', clean);
-  }, [sheetId, columns, requestedStarter, requestedAi, guideChecked, guideOpen]);
+  }, [
+    sheetId,
+    columns,
+    requestedStarter,
+    requestedExample,
+    requestedAi,
+    guideChecked,
+    guideOpen,
+  ]);
 
   // Name the tab after the open sheet so several sheets are distinguishable.
   useEffect(() => {

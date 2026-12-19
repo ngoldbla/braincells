@@ -30,7 +30,7 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'model',
     title: 'Step 1: choose where AI runs',
-    body: 'On-device models download once into this browser (about 0.3 GB, cached temporarily — no key, nothing leaves your device). If WebGPU is unavailable or slow on your device, bring your own endpoint instead: connect OpenRouter’s free cloud models, run a local Ollama or LM Studio server, or paste a free Google Gemini or Groq API key.',
+    body: 'On-device models are picked for you by default and download once into this browser (about 0.3 GB, cached temporarily — no key, nothing leaves your device). If WebGPU is unavailable or slow on your device, bring your own endpoint instead: connect OpenRouter’s free cloud models, run a local Ollama or LM Studio server (detected automatically), or paste a free Google Gemini or Groq API key.',
   },
 ];
 

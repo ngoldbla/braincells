@@ -1340,9 +1340,14 @@ try {
     if ((await ep.locator('[role="dialog"]').count()) !== 1) {
       throw new Error('prefilled starter dialog disappeared shortly after opening');
     }
-    await ep.waitForFunction(() => !location.search.includes('starter='), null, {
-      timeout: 5000,
-    });
+    await ep.waitForFunction(
+      () =>
+        !location.search.includes('starter=') &&
+        !location.search.includes('example=') &&
+        !location.search.includes('ai='),
+      null,
+      { timeout: 5000 },
+    );
     const exName = await ep.locator('input[placeholder="sentiment"]').inputValue();
     const exTemplate = await ep.locator('textarea').inputValue();
     if (
@@ -1470,6 +1475,13 @@ try {
     await np.click('button:has-text("Try an example")');
     await np.waitForSelector('canvas', { timeout: 30000 });
     await np.waitForSelector("text=can't run WebGPU", { timeout: 15000 });
+    if (
+      !(await np
+        .locator('[role="dialog"] button:has-text("Use a free Gemini or Groq key")')
+        .isVisible())
+    ) {
+      throw new Error('no-WebGPU dialog should offer the free Gemini/Groq key shortcut');
+    }
     await np.click('button:has-text("Connect OpenRouter")');
     await np.waitForSelector('text=Welcome back', { timeout: 30000 });
     await np.waitForTimeout(1200);
@@ -2097,6 +2109,352 @@ try {
   fail('drifted on-device batch reply', e.message);
 }
 
+// 15g. Landing showcase: actual app screenshots load, prompt ideas copy, and
+// a showcase tile opens its sheet with the matching starter pre-filled and
+// fills all 8 rows in one click.
+try {
+  const showcaseCtx = await browser.newContext({ acceptDownloads: true });
+  await showcaseCtx.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await showcaseCtx.addInitScript(skipGuide);
+  const sp = await showcaseCtx.newPage();
+  try {
+    await sp.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+      globalThis.BRAINCELLS_LOCAL_ENGINE_FACTORY = async (_modelId, onProgress) => {
+        onProgress('preparing on-device model — 100%');
+        return {
+          complete: async ({ prompt }) => {
+            const rowsMatch = prompt.match(/# Rows\n(\[.*\])\s*$/s);
+            if (rowsMatch) {
+              return JSON.stringify({
+                values: JSON.parse(rowsMatch[1]).map((row) => ({
+                  notes: row.notes,
+                  output: row.notes.includes('Launch moved')
+                    ? 'fact:Storefront'
+                    : 'fact:note',
+                })),
+              });
+            }
+            return 'fact:single';
+          },
+        };
+      };
+    });
+    await sp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await sp.waitForSelector('text=Four tables, four one-click columns.', {
+      timeout: 30000,
+    });
+    if ((await sp.locator('[data-example-section]').count()) !== 4) {
+      throw new Error('expected four runnable example sections on the home page');
+    }
+    for (const id of ['reviews', 'tickets', 'catalog', 'notes']) {
+      const section = sp.locator(`[data-example-section="${id}"]`);
+      await section.scrollIntoViewIfNeeded();
+      const figure = section.locator('img');
+      await figure.waitFor({ state: 'visible', timeout: 10000 });
+      const loaded = await figure.evaluate(async (img) => {
+        await img.decode().catch(() => {});
+        return img.complete && img.naturalWidth > 0;
+      });
+      if (!loaded) throw new Error(`showcase screenshot for ${id} did not load`);
+    }
+    const heroLoaded = await sp
+      .locator('img[src*="/showcase/hero"]')
+      .evaluate(async (img) => {
+        await img.decode().catch(() => {});
+        return img.complete && img.naturalWidth > 0;
+      });
+    if (!heroLoaded) throw new Error('hero screenshot did not load');
+    ok('landing page shows actual app screenshots for the hero and all four examples');
+
+    const firstCopy = sp.locator('button[aria-label^="Copy prompt:"]').first();
+    await firstCopy.scrollIntoViewIfNeeded();
+    await firstCopy.click();
+    await sp.waitForSelector('button:has-text("Copied")', { timeout: 5000 });
+    const clip = await sp.evaluate(() => navigator.clipboard.readText());
+    if (!clip.includes('{{details}}')) {
+      throw new Error(`copied prompt wrong: ${clip}`);
+    }
+    ok('Steal these prompts copies a prompt template to the clipboard');
+
+    await sp.locator('button[data-example="notes"]').scrollIntoViewIfNeeded();
+    await sp.click('button[data-example="notes"]');
+    await sp.waitForSelector('canvas', { timeout: 30000 });
+    await sp.waitForSelector('text=Ready to try', { timeout: 15000 });
+    await sp.waitForTimeout(1200);
+    if ((await sp.locator('[role="dialog"]').count()) !== 1) {
+      throw new Error('notes example dialog disappeared after opening');
+    }
+    const noteName = await sp
+      .locator('[role="dialog"] input[placeholder="sentiment"]')
+      .inputValue();
+    const noteTemplate = await sp.locator('[role="dialog"] textarea').inputValue();
+    if (
+      noteName !== 'key_info' ||
+      noteTemplate !== 'Extract the key facts from {{notes}} as a short list.'
+    ) {
+      throw new Error(
+        `notes preset wrong: name="${noteName}" template="${noteTemplate}"`,
+      );
+    }
+    const extractPressed = await sp
+      .locator('[role="dialog"] button:has-text("Extract")')
+      .getAttribute('aria-pressed');
+    if (extractPressed !== 'true') {
+      throw new Error('Extract starter chip should be highlighted by the notes preset');
+    }
+    if ((await sp.evaluate(() => location.search)).includes('example=')) {
+      throw new Error('one-shot example param was not stripped from the URL');
+    }
+    await sp.click('[role="dialog"] button:has-text("Create & generate")');
+    await sp.waitForSelector('text=AI column "key_info": 8 cells generated', {
+      timeout: 60000,
+    });
+    const [notesDl] = await Promise.all([
+      sp.waitForEvent('download', { timeout: 30000 }),
+      clickExport(sp, 'csv'),
+    ]);
+    const notesCsv = fs.readFileSync(await notesDl.path(), 'utf8');
+    const notesLines = notesCsv.trim().split(/\r?\n/);
+    if (
+      notesLines.length !== 9 ||
+      !notesLines[0].includes('notes') ||
+      !notesLines[0].includes('project') ||
+      !notesLines[0].includes('key_info') ||
+      (notesCsv.match(/fact:/g) ?? []).length !== 8 ||
+      !notesCsv.includes('fact:Storefront')
+    ) {
+      throw new Error(`unexpected notes example CSV:\n${notesCsv}`);
+    }
+    ok(
+      'a showcase example tile opens its sheet with the matching starter pre-filled and generates 8 cells',
+    );
+  } finally {
+    await showcaseCtx.close();
+  }
+} catch (e) {
+  fail('landing showcase examples', e.message);
+}
+
+// 15h. Plug-and-play local server: a running Ollama/LM Studio/llama.cpp server
+// on a common port is detected and selected automatically, with no endpoint
+// tab clicks, and generates the column.
+try {
+  const autoCtx = await browser.newContext();
+  await autoCtx.addInitScript(skipGuide);
+  const ap = await autoCtx.newPage();
+  try {
+    let autoChats = 0;
+    const cors = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    };
+    await autoCtx.route('http://localhost:8080/**', (route) =>
+      route.abort('connectionrefused'),
+    );
+    await autoCtx.route('http://localhost:1234/**', (route) =>
+      route.abort('connectionrefused'),
+    );
+    await autoCtx.route('http://localhost:11434/**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (req.method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: cors });
+      }
+      if (url.pathname.endsWith('/models')) {
+        return route.fulfill({
+          status: 200,
+          headers: { ...cors, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: [{ id: 'mock-local' }] }),
+        });
+      }
+      if (url.pathname.endsWith('/chat/completions')) {
+        autoChats++;
+        const body = req.postDataJSON();
+        const userMsg =
+          [...(body.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ??
+          '';
+        const rowsMatch = userMsg.match(/# Rows\n(\[.*\])\s*$/s);
+        const content = rowsMatch
+          ? JSON.stringify(
+              JSON.parse(rowsMatch[1]).map((row) => ({
+                review: row.review,
+                output: 'plug:sentiment',
+              })),
+            )
+          : 'plug:single';
+        return route.fulfill({
+          status: 200,
+          headers: { ...cors, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ choices: [{ message: { content } }] }),
+        });
+      }
+      return route.fulfill({ status: 404, headers: cors, body: 'unmocked' });
+    });
+    await ap.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: undefined,
+      });
+    });
+    await ap.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await ap.waitForSelector('button:has-text("Try an example")', {
+      timeout: 60000,
+    });
+    await ap.click('button:has-text("Try an example")');
+    await ap.waitForSelector('canvas', { timeout: 30000 });
+    await ap.waitForFunction(
+      () =>
+        document.querySelector('[role="dialog"] select[aria-label="Model"]')?.value ===
+        'endpoint/mock-local',
+      null,
+      { timeout: 15000 },
+    );
+    const endpointPressed = await ap
+      .locator('[role="dialog"] button:has-text("Your endpoint")')
+      .getAttribute('aria-pressed');
+    if (endpointPressed !== 'true') {
+      throw new Error('auto-detected local server did not switch to Your endpoint');
+    }
+    await ap.waitForSelector('text=Found a local server at http://localhost:11434/v1', {
+      timeout: 5000,
+    });
+    ok('a running local server on a common port is detected and selected automatically');
+
+    await ap.click('[role="dialog"] button:has-text("Create & generate")');
+    await ap.waitForSelector('text=AI column "sentiment": 8 cells generated', {
+      timeout: 60000,
+    });
+    if (autoChats < 1) throw new Error('auto-detected local server was never called');
+    const [autoDl] = await Promise.all([
+      ap.waitForEvent('download', { timeout: 30000 }),
+      clickExport(ap, 'csv'),
+    ]);
+    const autoCsv = fs.readFileSync(await autoDl.path(), 'utf8');
+    if ((autoCsv.match(/plug:sentiment/g) ?? []).length !== 8) {
+      throw new Error(`auto-detected endpoint CSV wrong:\n${autoCsv}`);
+    }
+    ok('auto-detected local server generates and exports all 8 rows');
+  } finally {
+    await autoCtx.close();
+  }
+} catch (e) {
+  fail('auto-detected local server', e.message);
+}
+
+// 15i. Returning no-WebGPU device with a saved free Groq key: the dialog picks
+// that provider and model automatically instead of asking for setup again.
+try {
+  const cloudAutoCtx = await browser.newContext();
+  await cloudAutoCtx.addInitScript(skipGuide);
+  const gp = await cloudAutoCtx.newPage();
+  try {
+    let groqChats = 0;
+    const cors = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    };
+    await cloudAutoCtx.route('http://localhost:8080/**', (route) =>
+      route.abort('connectionrefused'),
+    );
+    await cloudAutoCtx.route('http://localhost:11434/**', (route) =>
+      route.abort('connectionrefused'),
+    );
+    await cloudAutoCtx.route('http://localhost:1234/**', (route) =>
+      route.abort('connectionrefused'),
+    );
+    await cloudAutoCtx.route('https://api.groq.com/**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (req.method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: cors });
+      }
+      if (url.pathname.endsWith('/models')) {
+        return route.fulfill({
+          status: 200,
+          headers: { ...cors, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            data: [{ id: 'llama-3.1-8b-instant' }, { id: 'llama-3.3-70b-versatile' }],
+          }),
+        });
+      }
+      if (url.pathname.endsWith('/chat/completions')) {
+        groqChats++;
+        const body = req.postDataJSON();
+        const userMsg =
+          [...(body.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ??
+          '';
+        const rowsMatch = userMsg.match(/# Rows\n(\[.*\])\s*$/s);
+        const content = rowsMatch
+          ? JSON.stringify(
+              JSON.parse(rowsMatch[1]).map((row) => ({
+                review: row.review,
+                output: 'saved-key',
+              })),
+            )
+          : 'saved-key';
+        return route.fulfill({
+          status: 200,
+          headers: { ...cors, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ choices: [{ message: { content } }] }),
+        });
+      }
+      return route.fulfill({ status: 404, headers: cors, body: 'unmocked' });
+    });
+    await gp.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: undefined,
+      });
+      try {
+        localStorage.setItem('braincells.ai.cloud.groq.key', 'saved-groq-key');
+      } catch {}
+    });
+    await gp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await gp.waitForSelector('button:has-text("Try an example")', {
+      timeout: 60000,
+    });
+    await gp.click('button:has-text("Try an example")');
+    await gp.waitForSelector('canvas', { timeout: 30000 });
+    await gp.waitForFunction(
+      () =>
+        document.querySelector('[role="dialog"] select[aria-label="Model"]')?.value ===
+        'groq/llama-3.3-70b-versatile',
+      null,
+      { timeout: 15000 },
+    );
+    const savedTab = await gp
+      .locator('[role="dialog"] button:has-text("Your endpoint")')
+      .getAttribute('aria-pressed');
+    if (savedTab !== 'true') {
+      throw new Error('saved cloud key did not switch to Your endpoint');
+    }
+    await gp.waitForSelector('text=Connected — found 2 models', { timeout: 5000 });
+    await gp.click('[role="dialog"] button:has-text("Create & generate")');
+    await gp.waitForSelector('text=AI column "sentiment": 8 cells generated', {
+      timeout: 60000,
+    });
+    if (groqChats < 1) throw new Error('saved Groq key was never used');
+    const [savedDl] = await Promise.all([
+      gp.waitForEvent('download', { timeout: 30000 }),
+      clickExport(gp, 'csv'),
+    ]);
+    const savedCsv = fs.readFileSync(await savedDl.path(), 'utf8');
+    if ((savedCsv.match(/saved-key/g) ?? []).length !== 8) {
+      throw new Error(`saved-key CSV wrong:\n${savedCsv}`);
+    }
+    ok('a saved free Groq key is picked up automatically on a no-WebGPU device');
+  } finally {
+    await cloudAutoCtx.close();
+  }
+} catch (e) {
+  fail('saved cloud key auto-select', e.message);
+}
+
 // 16. Compatibility storage (browsers without OPFS): simulate OPFS failure
 // in Chromium and prove sheets, generated cells, and AI column metadata are
 // restored from the IndexedDB snapshot across reload — no "Sheet not found".
@@ -2209,10 +2567,13 @@ try {
       throw new Error(`WebKit example preset wrong: "${preset}"`);
     }
     await wp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
-    await wp.waitForSelector('text=Customer reviews (example)', {
-      timeout: 15000,
-    });
-    await wp.click('text=Customer reviews (example)');
+    await wp.waitForSelector(
+      'a[href^="/sheet/"]:has-text("Customer reviews (example)")',
+      {
+        timeout: 15000,
+      },
+    );
+    await wp.click('a[href^="/sheet/"]:has-text("Customer reviews (example)")');
     await wp.waitForSelector('canvas', { timeout: 30000 });
     const [dl] = await Promise.all([
       wp.waitForEvent('download', { timeout: 30000 }),
@@ -2267,9 +2628,10 @@ try {
         await lp.waitForSelector('canvas', { timeout: 30000 });
         await lp.waitForSelector('text=Ready to try', { timeout: 15000 });
         await lp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
-        await lp.waitForSelector('text=Customer reviews (example)', {
-          timeout: 15000,
-        });
+        await lp.waitForSelector(
+          'a[href^="/sheet/"]:has-text("Customer reviews (example)")',
+          { timeout: 15000 },
+        );
         ok('WebKit new tab is not locked out by a lingering tab holding the OPFS lock');
       }
     } finally {

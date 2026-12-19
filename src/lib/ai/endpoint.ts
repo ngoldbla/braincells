@@ -95,6 +95,48 @@ export function setEndpointKey(key: string | null): void {
   } catch {}
 }
 
+/** Local servers auto-detected when no saved server is running. */
+export const LOCAL_SERVER_CANDIDATES = [
+  DEFAULT_ENDPOINT_URL,
+  'http://localhost:11434/v1',
+  'http://localhost:1234/v1',
+] as const;
+
+export interface DetectedLocalServer {
+  url: string;
+  models: string[];
+}
+
+/**
+ * Look for a local OpenAI-compatible server on the common ports — llama.cpp,
+ * Ollama, LM Studio — so a running server is plug-and-play. The saved URL is
+ * tried first; the saved bearer key is only sent to that saved URL, never to
+ * the other ports. Resolves to the first responder with at least one model,
+ * or null when nothing is running.
+ */
+export async function detectLocalServer(
+  savedUrl: string = getEndpointUrl(),
+  fetchFn: typeof fetch = fetch,
+  apiKey: string | null = getEndpointKey(),
+): Promise<DetectedLocalServer | null> {
+  const candidates = [...new Set<string>([savedUrl, ...LOCAL_SERVER_CANDIDATES])];
+  const attempts = await Promise.all(
+    candidates.map(async (url): Promise<DetectedLocalServer | null> => {
+      try {
+        const models = await listEndpointModels(
+          url,
+          fetchFn,
+          url === savedUrl ? apiKey : null,
+        );
+        return models.length > 0 ? { url, models } : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return attempts.find((found): found is DetectedLocalServer => found !== null) ?? null;
+}
+
 /** Extra headers for local-server requests (Authorization only when set). */
 export function endpointHeaders(
   apiKey: string | null = getEndpointKey(),

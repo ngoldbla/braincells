@@ -5,6 +5,11 @@ new column in natural language, and generate its cells — through OpenRouter's
 free models, a small model running entirely on your own device, or a
 bring-your-own endpoint (local server or free Google Gemini / Groq key).
 
+The home page shows the real app at work: an actual screenshot of the example
+sheet after its AI column filled, four runnable example tables (customer
+reviews, support tickets, a product catalog, meeting notes) captured from the
+app, and a copyable list of prompts to spark ideas for your own data.
+
 Brain Cells is a static web page with no backend, no accounts, and no
 server-side state. Your sheets live in your browser's own storage (DuckDB-WASM
 persisted to the Origin Private File System in Chromium/Firefox, and to a
@@ -16,7 +21,7 @@ endpoint key you added yourself — and in the zero-key on-device mode it goes
 nowhere at all. Nothing you put in a sheet is ever sent to, or stored by,
 anything we operate, because there is nothing we operate.
 
-![Brain Cells sheet view: a 100,000-row customer-feedback table in an editable data grid, with an AI column button, column tools, and CSV/XLSX/Parquet export buttons in the toolbar](docs/screenshots/sheet-grid.png)
+![Brain Cells sheet view: a 100,000-row customer-feedback table in an editable data grid under a compact header with a back link, sheet name, row count, + AI column button, and overflow menu for exports](docs/screenshots/sheet-grid.png)
 
 ## What works today
 
@@ -39,15 +44,21 @@ every PR:
   Results are written as they arrive, and every run is a persistent job stored
   next to the data: close the tab mid-run or run out of budget, and generation
   resumes on its own the next time you open the sheet — no button to press.
-- **Guided first run and example**: a first visit to any sheet shows a quick
-  4-step walkthrough explaining how AI columns read referenced cells, how
-  standalone columns work with no reference, and that choosing a model is step
-  one. *Try an example* on the home page then creates a small sheet of
-  customer reviews and opens the AI column dialog with the Classify starter
-  pre-filled, so a first visit fills a real column in one click. In browsers
-  without WebGPU (no on-device model), the dialog connects OpenRouter in place
-  and returns to the same prompt. Replay the walkthrough any time from **⋯ →
-  How this works**.
+- **Guided first run and one-click examples**: a first visit to any sheet shows
+  a quick 4-step walkthrough explaining how AI columns read referenced cells,
+  how standalone columns work with no reference, and that choosing a model is
+  step one. The home page leads with an actual screenshot of the app filling
+  the example sheet and a gallery of **four runnable examples** — customer
+  reviews (Classify), support tickets (Summarize), a product catalog
+  (Translate), and meeting notes (Extract). Each tile shows a real capture of
+  the filled sheet, its ready prompt, and an **Open this example** button that
+  creates that sheet with the matching starter pre-filled; *Try an example*
+  does the same for customer reviews so a first visit fills a real column in
+  one click. Below the gallery, **Steal these prompts** offers eight copyable
+  prompt templates to adapt to your own columns. In browsers without WebGPU
+  (no on-device model), the dialog offers one-click OpenRouter connect, a free
+  Gemini/Groq key shortcut, and any detected local server. Replay the
+  walkthrough any time from **⋯ → How this works**.
 - **On-device models (zero-key)**: on a WebGPU-capable browser, the model
   picker offers models that run entirely on your machine via
   [WebLLM](https://github.com/mlc-ai/web-llm) — Qwen 2.5 0.5B, Qwen 2.5 1.5B,
@@ -64,8 +75,11 @@ every PR:
   shader compile.
 - **Local server models (zero-key)**: run an OpenAI-compatible server on
   your machine — llama.cpp's `llama-server`, LM Studio, or Ollama — and open
-  **Your endpoint → Local server** in the AI column dialog. The URL defaults to
-  `http://localhost:8080/v1`; presets fill Ollama
+  **Your endpoint → Local server** in the AI column dialog. The app also probes
+  the common ports (`8080`, `11434`, `1234`) automatically and selects a
+  responding local server for you when no key or WebGPU is available; a
+  detected server shows its URL and model count in the dialog. The URL
+  defaults to `http://localhost:8080/v1`, presets fill Ollama
   (`http://localhost:11434/v1`) or LM Studio (`http://localhost:1234/v1`), and
   the model picker lists whatever the server has loaded. Only localhost /
   127.0.0.1 is allowed. This unlocks models the browser runtime can't
@@ -77,12 +91,14 @@ every PR:
   [PrismML's fork](https://github.com/PrismML-Eng/Bonsai-demo).)
 - **Bring your own free cloud endpoint**: on phones or devices without
   WebGPU, paste your own free **Google Gemini** (Google AI Studio) or **Groq**
-  API key under **Your endpoint**. Both are OpenAI-compatible and allow direct
+  API key under **Your endpoint**, or take the **Use a free Gemini or Groq key**
+  shortcut offered in the dialog. Both are OpenAI-compatible and allow direct
   browser calls, so the app stays backend-free; the key is stored only in this
   browser's localStorage, and referenced cell values go straight to that
-  provider. The CSP allowlists those two hosts. NVIDIA NIM is not included
-  because its API does not send CORS headers, so a browser-only static app
-  cannot call it directly.
+  provider. A saved key is picked up automatically next time the dialog opens
+  on a device without WebGPU. The CSP allowlists those two hosts. NVIDIA NIM is
+  not included because its API does not send CORS headers, so a browser-only
+  static app cannot call it directly.
 - **Validate to teach**: right-click a generated cell to mark it as correct
   (or just fix it by hand — an edit in an AI column counts as validation).
   Validated cells are tinted green, are never regenerated, and ride along as
@@ -121,7 +137,7 @@ every PR:
   OpenRouter, exchanged entirely in the browser, and stored only in
   localStorage. Disconnecting deletes the key locally.
 
-![Brain Cells home screen with imported sheets listed, row counts and sizes, storage meter, backup and restore buttons, and an OpenRouter connection card](docs/screenshots/home-populated.png)
+![Brain Cells workspace: a sheet list with one imported sheet, a drag-and-drop import area, the storage meter with backup and restore buttons, and the OpenRouter connection card](docs/screenshots/home-populated.png)
 
 ## What doesn't exist yet
 
@@ -131,6 +147,13 @@ Brain Cells is still early:
   browser; devices without it use OpenRouter's free tier or their own free
   Gemini/Groq endpoint. WebGPU without `shader-f16` does get the 32-bit
   compatibility model. There is no transformers.js CPU fallback yet.
+- **Managed or operator-hosted models**: Brain Cells has no server and no
+  shared API keys, so there is no Brain Cells–run model endpoint. Plug-and-play
+  means a pre-selected on-device default, auto-detected local Ollama / LM
+  Studio / llama.cpp servers, one-click OpenRouter free models, and
+  bring-your-own free Gemini or Groq keys — all stored in your browser. A
+  hosted relay would require a backend, accounts, and operator-funded
+  inference, which the product deliberately avoids.
 - **Cross-device sync**: jobs and validations resume on the same browser, or
   on another machine via a backup zip — there's no live sync.
 
@@ -153,12 +176,14 @@ Then deploy `out/` to any static host: Vercel (Hobby tier is enough by
 design), Cloudflare Pages, GitHub Pages, or a plain file server. There is
 nothing else to configure — no database, no secrets.
 
-On first visit you get a blank slate: click **Try an example** to start from a
-small reviews sheet with a quick guided walkthrough and the AI column dialog
-pre-filled, import a file, or create a blank sheet — and everything persists in
-that browser until you delete it.
+On first visit the home page shows what the app actually does: a real capture
+of the example sheet after its AI column filled, four runnable example tables
+with one-click prompts, and a list of prompts to copy. Click **Try an example**
+to start from the small customer-reviews sheet, pick any example tile, import a
+file, or create a blank sheet — and everything persists in that browser until
+you delete it.
 
-![Brain Cells home screen on first visit: a headline, a blank sheet list, and a drag-and-drop import area for CSV, TSV, XLSX, and Parquet files](docs/screenshots/home-empty.png)
+![Brain Cells landing page: a headline, Try an example and other import actions, a real screenshot of the app with the customer reviews example filled by AI, and four runnable example tables below](docs/screenshots/home-empty.png)
 
 Since your data lives only in one browser profile, the app asks for
 persistent storage (`navigator.storage.persist()`) and puts backup and export

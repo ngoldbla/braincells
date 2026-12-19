@@ -56,10 +56,11 @@ const csvPath = path.join(tmp, 'customer-feedback.csv');
   fs.writeFileSync(csvPath, `${lines.join('\n')}\n`);
 }
 
-const server = spawn('npx', ['serve', OUT, '-l', String(PORT)], {
-  cwd: ROOT,
-  stdio: 'ignore',
-});
+const server = spawn(
+  process.execPath,
+  [path.join(ROOT, 'node_modules', 'serve', 'build', 'main.js'), OUT, '-l', String(PORT)],
+  { cwd: ROOT, stdio: 'ignore' },
+);
 await new Promise((resolve, reject) => {
   const started = Date.now();
   const poll = async () => {
@@ -75,31 +76,40 @@ await new Promise((resolve, reject) => {
 const browser = await chromium.launch({
   executablePath: process.env.E2E_CHROMIUM || undefined,
 });
-const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
 await page.addInitScript(() => {
   globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+  try {
+    localStorage.setItem('braincells.guide.v1', 'seen');
+  } catch {}
 });
 
 fs.mkdirSync(SHOTS, { recursive: true });
 
-// 1. First visit
+// 1. Landing page (first visit): hero, live app screenshot, and examples.
 await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
 await page.waitForSelector('text=No sheets yet', { timeout: 60000 });
-await page.screenshot({ path: path.join(SHOTS, 'home-empty.png'), fullPage: true });
+await page.waitForTimeout(500);
+await page.screenshot({ path: path.join(SHOTS, 'home-empty.png') });
 console.log('home-empty.png');
 
-// 2. Home with an imported sheet
+// 2. The grid with 100k rows imported (imports open the sheet directly).
 await page.locator('input[type=file][accept*=".csv"]').setInputFiles(csvPath);
-await page.waitForSelector('text=100,000 rows', { timeout: 120000 });
-await page.screenshot({ path: path.join(SHOTS, 'home-populated.png'), fullPage: true });
-console.log('home-populated.png');
-
-// 3. The grid
-await page.click('a:has-text("customer-feedback")');
-await page.waitForSelector('canvas', { timeout: 30000 });
+await page.waitForSelector('canvas', { timeout: 120000 });
 await page.waitForTimeout(2000);
 await page.screenshot({ path: path.join(SHOTS, 'sheet-grid.png') });
 console.log('sheet-grid.png');
+
+// 3. Workspace with the imported sheet + OpenRouter connection card.
+await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+await page.waitForSelector('a[href^="/sheet/"]:has-text("customer-feedback")', {
+  timeout: 60000,
+});
+await page.locator('#your-sheets').scrollIntoViewIfNeeded();
+await page.evaluate(() => window.scrollBy(0, -90));
+await page.waitForTimeout(400);
+await page.screenshot({ path: path.join(SHOTS, 'home-populated.png') });
+console.log('home-populated.png');
 
 await browser.close();
 server.kill();

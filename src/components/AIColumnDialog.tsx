@@ -96,12 +96,32 @@ export function AIColumnDialog({
   const allColumnsEmpty = sheetLooksEmpty(columns, emptyColumns);
   const nameTaken = !existing && knownColumns.has(name.trim()) && name.trim() !== '';
 
+  // Move focus to the prompt after picking a starter, unless the user has
+  // already moved on to another field in the dialog (don't steal focus).
+  const focusTemplate = () => {
+    requestAnimationFrame(() => {
+      const el = templateRef.current;
+      if (!el) return;
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active !== el &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      el.focus();
+    });
+  };
+
   const applyStarter = (starter: ColumnStarter) => {
     setTemplate(starter.template);
     if (!existing) {
       setName((current) => (current.trim() === '' ? starter.columnName : current));
     }
-    requestAnimationFrame(() => templateRef.current?.focus());
+    focusTemplate();
   };
 
   const applyIdea = (idea: ColumnIdea) => {
@@ -109,7 +129,7 @@ export function AIColumnDialog({
     if (!existing) {
       setName((current) => (current.trim() === '' ? idea.columnName : current));
     }
-    requestAnimationFrame(() => templateRef.current?.focus());
+    focusTemplate();
   };
 
   const changeSourceColumn = (next: string) => {

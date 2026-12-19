@@ -17,6 +17,7 @@ import {
 } from '@/lib/ai/cloudEndpoint';
 import {
   DEFAULT_ENDPOINT_URL,
+  detectLocalServer,
   ENDPOINT_HINT_COMMAND,
   ENDPOINT_MODEL_PREFIX,
   endpointModelId,
@@ -172,16 +173,30 @@ export function ModelPicker({
   sourceRef.current = source;
   const endpointProviderRef = useRef(endpointProvider);
   endpointProviderRef.current = endpointProvider;
+  const [localProbeDone, setLocalProbeDone] = useState(false);
 
-  // Probe a local server once quietly; no server running is the common case.
+  // Probe common local server ports once, quietly: a running Ollama, LM
+  // Studio, or llama.cpp server is picked up without configuring anything.
+  // No server running is the common case, not an error.
   useEffect(() => {
     let stale = false;
-    listEndpointModels()
-      .then((ids) => {
-        if (!stale && ids.length > 0) setEndpointModels(ids);
+    detectLocalServer(getEndpointUrl(), fetch)
+      .then((found) => {
+        if (stale) return;
+        setLocalProbeDone(true);
+        if (!found) return;
+        setEndpointUrl(found.url);
+        setEndpointUrlValue(found.url);
+        setEndpointModels(found.models);
+        setEndpointStatus({
+          kind: 'ok',
+          message: `Found a local server at ${found.url} — ${found.models.length} model${
+            found.models.length === 1 ? '' : 's'
+          } ready.`,
+        });
       })
       .catch(() => {
-        // No local server running — the common case, not an error.
+        if (!stale) setLocalProbeDone(true);
       });
     return () => {
       stale = true;
@@ -348,6 +363,50 @@ export function ModelPicker({
     if (cloudProbedRef.current[provider] === saved) return;
     void probeCloud(provider, saved);
   }, [source, endpointProvider, cloudModels, probeCloud]);
+
+  // No WebGPU and no OpenRouter key yet, but a free Gemini/Groq key is saved:
+  // switch to that provider automatically so a returning device just works.
+  const savedCloudAutoRef = useRef(false);
+  useEffect(() => {
+    if (savedCloudAutoRef.current) return;
+    if (localMode === 'checking') return;
+    if (hasKey || canUseLocal) {
+      savedCloudAutoRef.current = true;
+      return;
+    }
+    if (endpointModels && endpointModels.length > 0) {
+      savedCloudAutoRef.current = true;
+      return;
+    }
+    const provider = CLOUD_PROVIDER_IDS.find((id) => Boolean(getCloudKey(id)));
+    if (!provider) return;
+    savedCloudAutoRef.current = true;
+    setSource('endpoint');
+    setEndpointProvider(provider);
+    onChange('');
+  }, [localMode, hasKey, canUseLocal, endpointModels, onChange]);
+
+  /** Jump straight to a free cloud-key provider — plug-and-play alternative. */
+  const pickCloudProvider = (provider: CloudProviderId) => {
+    setSource('endpoint');
+    setEndpointProvider(provider);
+    const loaded = cloudModels[provider];
+    const first = loaded?.[0];
+    if (first) {
+      const remembered = getRememberedModel();
+      onChange(
+        remembered &&
+          cloudProviderOf(remembered) === provider &&
+          loaded.includes(cloudModelId(remembered))
+          ? remembered
+          : cloudModelKey(provider, first),
+      );
+      return;
+    }
+    onChange('');
+    // Re-probe a saved key that previously failed, once the source switches.
+    if (getCloudKey(provider)) cloudProbedRef.current[provider] = null;
+  };
 
   const chooseSource = (next: ModelSource) => {
     if (next === source) return;
@@ -537,11 +596,20 @@ export function ModelPicker({
           {localMode === 'none' && (
             <div className="space-y-2 text-sm text-muted">
               <p>
-                This browser can&apos;t run WebGPU on-device models. Connect OpenRouter
-                for the free cloud tier — you&apos;ll come right back here — or bring your
-                own endpoint on the Your endpoint tab.
+                This browser can&apos;t run WebGPU on-device models. A working cloud model
+                is one click away: connect OpenRouter&apos;s free tier, paste a free
+                Google Gemini or Groq key, or run Ollama / LM Studio locally.
               </p>
-              <div>{connectControl}</div>
+              <div className="flex flex-wrap gap-2">
+                {connectControl}
+                <button
+                  type="button"
+                  className="btn-inline"
+                  onClick={() => pickCloudProvider('gemini')}
+                >
+                  Use a free Gemini or Groq key
+                </button>
+              </div>
             </div>
           )}
           {canUseLocal && (
@@ -643,7 +711,16 @@ export function ModelPicker({
                 prompt kept. Referenced cell values are sent to OpenRouter when you
                 generate.
               </p>
-              <div>{connectControl}</div>
+              <div className="flex flex-wrap gap-2">
+                {connectControl}
+                <button
+                  type="button"
+                  className="btn-inline"
+                  onClick={() => pickCloudProvider('gemini')}
+                >
+                  Use a free Gemini or Groq key
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -738,6 +815,13 @@ export function ModelPicker({
                   </span>
                 )}
               </div>
+              {localProbeDone && !endpointModels?.length && (
+                <p className="text-xs text-muted">
+                  No local server answered on localhost:8080, :11434, or :1234 yet. Start
+                  Ollama, LM Studio, or llama.cpp and open this dialog again — or pick a
+                  free Google Gemini or Groq API key in Endpoint type above.
+                </p>
+              )}
               {endpointModels?.length ? (
                 <label className="block">
                   <span className="mb-1 block text-xs text-muted">

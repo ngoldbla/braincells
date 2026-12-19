@@ -29,15 +29,15 @@ export interface LocalModelInfo {
 export const LOCAL_MODELS: LocalModelInfo[] = [
   {
     id: 'local/Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
-    name: 'Qwen 2.5 0.5B — on this device (~0.3 GB download)',
+    name: 'Qwen 2.5 0.5B — default & fastest (on this device, ~0.3 GB)',
   },
   {
     id: 'local/Qwen2.5-1.5B-Instruct-q4f16_1-MLC',
-    name: 'Qwen 2.5 1.5B — on this device (~1.1 GB download)',
+    name: 'Qwen 2.5 1.5B — fuller writing (on this device, ~1.1 GB)',
   },
   {
     id: 'local/SmolLM2-1.7B-Instruct-q4f16_1-MLC',
-    name: 'SmolLM2 1.7B — on this device (~1.0 GB download)',
+    name: 'SmolLM2 1.7B — small alternative (on this device, ~1.0 GB)',
   },
 ];
 
@@ -49,7 +49,7 @@ export const LOCAL_MODELS: LocalModelInfo[] = [
 export const LOCAL_MODELS_F32: LocalModelInfo[] = [
   {
     id: 'local/Qwen2.5-0.5B-Instruct-q4f32_1-MLC',
-    name: 'Qwen 2.5 0.5B (compatibility) — on this device (~0.3 GB download)',
+    name: 'Qwen 2.5 0.5B compatibility (on this device, ~0.3 GB)',
   },
 ];
 

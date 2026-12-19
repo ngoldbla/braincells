@@ -40,9 +40,16 @@ pnpm e2e        # browser end-to-end suite (run pnpm build first)
 
 The e2e suite drives real product flows in headless Chromium with
 openrouter.ai, Google Gemini, Groq, and the local server mocked at the network
-layer; it's the best documentation of how the app is supposed to behave. If
+layer; it's the best documentation of how the app is supposed to behave. It
+also checks the landing page's actual screenshots and runnable examples, and
+that a local server or a saved free cloud key is picked up automatically. If
 you add a user-visible feature, add a check there. CI runs all of the above on
 every PR.
+
+The landing-page screenshots live in `public/showcase/` and are regenerated
+from the built app with scripted on-device outputs:
+`pnpm build && node e2e/showcase-shots.mjs`. `node e2e/screenshots.mjs`
+refreshes the README captures in `docs/screenshots/`.
 
 ### Desktop app
 
@@ -89,6 +96,8 @@ src/components/    React components (grid, dialogs, cards)
 src/app/           Next.js App Router pages (static export)
 e2e/verify.mjs     end-to-end browser suite (mocked network + stubbed WebLLM)
 e2e/smoke-local.mjs real WebLLM on-device smoke test (WebGPU machine)
+e2e/showcase-shots.mjs regenerates public/showcase/ landing screenshots from out/
+e2e/screenshots.mjs regenerates docs/screenshots/ README captures from out/
 docs/              PRD and architecture decision records
 ```
 

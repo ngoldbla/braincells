@@ -87,7 +87,7 @@ function StepVisual({ id }: { id: (typeof GUIDE_STEPS)[number]['id'] }) {
       <div className="bg-canvas p-3">
         <p className="font-medium text-ink">Your endpoint</p>
         <p className="mt-1 text-muted">
-          Ollama / LM Studio, or a free Gemini or Groq API key.
+          Ollama / LM Studio (auto-detected), or a free Gemini or Groq API key.
         </p>
       </div>
     </div>
