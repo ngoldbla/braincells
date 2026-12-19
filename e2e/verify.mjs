@@ -2455,6 +2455,219 @@ try {
   fail('saved cloud key auto-select', e.message);
 }
 
+// 15j. Live-surfaced Gemini failure shapes: an array-wrapped 503 high-demand
+// reply backs off once and then fills every row; an array-wrapped 400
+// invalid-key reply stops on the first request (no schema retry, no per-row
+// retry) and surfaces the clean provider message instead of raw JSON.
+try {
+  const corsHeaders = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  };
+  const rowsContent = (userMsg) => {
+    const rowsMatch = userMsg.match(/# Rows\n(\[.*\])\s*$/s);
+    if (!rowsMatch) return 'gem-retry:single';
+    return JSON.stringify(
+      JSON.parse(rowsMatch[1]).map((row) => ({
+        review: row.review,
+        output: `gem-retry:${row.review}`,
+      })),
+    );
+  };
+  const gctx = await browser.newContext({ acceptDownloads: true });
+  await gctx.addInitScript(skipGuide);
+  const gp = await gctx.newPage();
+  try {
+    let chats = 0;
+    await gctx.route('https://generativelanguage.googleapis.com/**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (req.method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: corsHeaders });
+      }
+      if (url.pathname.endsWith('/models')) {
+        return route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          contentType: 'application/json',
+          body: JSON.stringify({ data: [{ id: 'models/gemini-flash-latest' }] }),
+        });
+      }
+      if (url.pathname.endsWith('/chat/completions')) {
+        chats++;
+        if (chats === 1) {
+          return route.fulfill({
+            status: 503,
+            headers: corsHeaders,
+            contentType: 'application/json; charset=UTF-8',
+            body: JSON.stringify([
+              {
+                error: {
+                  code: 503,
+                  message:
+                    'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.',
+                  status: 'UNAVAILABLE',
+                },
+              },
+            ]),
+          });
+        }
+        const body = req.postDataJSON();
+        const userMsg =
+          [...(body.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ??
+          '';
+        return route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            choices: [{ message: { content: rowsContent(userMsg) } }],
+          }),
+        });
+      }
+      return route.fulfill({ status: 404, headers: corsHeaders, body: 'unmocked' });
+    });
+    await gp.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+    });
+    await gp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await gp.waitForSelector('button:has-text("Try an example")', { timeout: 60000 });
+    await gp.click('button:has-text("Try an example")');
+    await gp.waitForSelector('canvas', { timeout: 30000 });
+    await gp.waitForSelector('text=Ready to try', { timeout: 15000 });
+    await gp.click('[role="dialog"] button:has-text("Your endpoint")');
+    await gp.selectOption(
+      '[role="dialog"] select[aria-label="Endpoint provider"]',
+      'gemini',
+    );
+    await gp.fill(
+      '[role="dialog"] input[aria-label="Google Gemini API key"]',
+      'gem-503-key',
+    );
+    await gp.click('[role="dialog"] button:has-text("Save key & load models")');
+    await gp.waitForSelector('text=Connected — found 1 model', { timeout: 10000 });
+    const selected = await gp
+      .locator('[role="dialog"] select[aria-label="Model"]')
+      .inputValue();
+    if (selected !== 'gemini/gemini-flash-latest') {
+      throw new Error(`Gemini model selection wrong: ${selected}`);
+    }
+    await gp.click('[role="dialog"] button:has-text("Create & generate")');
+    await gp.waitForSelector('text=request failed (503) — retrying in 5s', {
+      timeout: 15000,
+    });
+    await gp.waitForSelector('text=AI column "sentiment": 8 cells generated', {
+      timeout: 60000,
+    });
+    if (chats !== 2) {
+      throw new Error(
+        `Gemini 503 should be retried once before succeeding (chats=${chats})`,
+      );
+    }
+    const [retryDl] = await Promise.all([
+      gp.waitForEvent('download', { timeout: 30000 }),
+      clickExport(gp, 'csv'),
+    ]);
+    const retryCsv = fs.readFileSync(await retryDl.path(), 'utf8');
+    if ((retryCsv.match(/gem-retry:/g) ?? []).length !== 8) {
+      throw new Error(
+        `Gemini retried CSV missing generated cells:\n${retryCsv.slice(0, 300)}`,
+      );
+    }
+    ok('Gemini 503 high-demand reply backs off once and then fills every row');
+  } finally {
+    await gctx.close();
+  }
+
+  const gerrCtx = await browser.newContext({ acceptDownloads: true });
+  await gerrCtx.addInitScript(skipGuide);
+  const ep = await gerrCtx.newPage();
+  try {
+    let chats = 0;
+    await gerrCtx.route('https://generativelanguage.googleapis.com/**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (req.method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: corsHeaders });
+      }
+      if (url.pathname.endsWith('/models')) {
+        return route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          contentType: 'application/json',
+          body: JSON.stringify({ data: [{ id: 'models/gemini-flash-latest' }] }),
+        });
+      }
+      if (url.pathname.endsWith('/chat/completions')) {
+        chats++;
+        return route.fulfill({
+          status: 400,
+          headers: corsHeaders,
+          contentType: 'application/json; charset=UTF-8',
+          body: JSON.stringify([
+            {
+              error: {
+                code: 400,
+                message: 'Please pass a valid API key',
+                status: 'INVALID_ARGUMENT',
+              },
+            },
+          ]),
+        });
+      }
+      return route.fulfill({ status: 404, headers: corsHeaders, body: 'unmocked' });
+    });
+    await ep.addInitScript(() => {
+      globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
+    });
+    await ep.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await ep.waitForSelector('button:has-text("Try an example")', { timeout: 60000 });
+    await ep.click('button:has-text("Try an example")');
+    await ep.waitForSelector('canvas', { timeout: 30000 });
+    await ep.waitForSelector('text=Ready to try', { timeout: 15000 });
+    await ep.click('[role="dialog"] button:has-text("Your endpoint")');
+    await ep.selectOption(
+      '[role="dialog"] select[aria-label="Endpoint provider"]',
+      'gemini',
+    );
+    await ep.fill(
+      '[role="dialog"] input[aria-label="Google Gemini API key"]',
+      'gem-bad-key',
+    );
+    await ep.click('[role="dialog"] button:has-text("Save key & load models")');
+    await ep.waitForSelector('text=Connected — found 1 model', { timeout: 10000 });
+    await ep.click('[role="dialog"] button:has-text("Create & generate")');
+    await ep.waitForSelector('[role="alert"]:has-text("Please pass a valid API key")', {
+      timeout: 15000,
+    });
+    const banner = await ep
+      .locator('[role="alert"]:has-text("Please pass a valid API key")')
+      .innerText();
+    if (
+      !banner.includes('Please pass a valid API key') ||
+      !banner.includes('Check that your Google Gemini API key is valid') ||
+      banner.includes('[{') ||
+      banner.includes('"code"') ||
+      banner.includes('requested one at a time')
+    ) {
+      throw new Error(`Gemini invalid-key banner not clean: ${banner}`);
+    }
+    if (chats !== 1) {
+      throw new Error(
+        `Gemini invalid-key 400 must not be retried as schema/row fallback (chats=${chats})`,
+      );
+    }
+    ok(
+      'Gemini invalid-key 400 shows the clean provider message with no duplicate request',
+    );
+  } finally {
+    await gerrCtx.close();
+  }
+} catch (e) {
+  fail('Gemini failure shapes', e.message);
+}
+
 // 16. Compatibility storage (browsers without OPFS): simulate OPFS failure
 // in Chromium and prove sheets, generated cells, and AI column metadata are
 // restored from the IndexedDB snapshot across reload — no "Sheet not found".

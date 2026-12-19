@@ -101,13 +101,35 @@ export function setCloudKey(provider: CloudProviderId, key: string | null): void
   }
 }
 
-/** HTTP failure from a cloud provider, carrying the status for error copy. */
+export type CloudErrorReason = 'auth' | 'rate-limit' | 'transient' | 'request';
+
+/**
+ * Classify a provider failure so callers can react appropriately: auth errors
+ * stop without retrying, rate limits/transient outages back off, and other
+ * 4xx request errors are the only ones worth retrying without a JSON schema.
+ */
+export function classifyCloudError(status: number, detail: string): CloudErrorReason {
+  if (
+    status === 401 ||
+    status === 403 ||
+    (status === 400 && /api[ _-]?key|auth|credential|unauthor/i.test(detail))
+  ) {
+    return 'auth';
+  }
+  if (status === 429) return 'rate-limit';
+  if (status === 408 || (status >= 500 && status < 600)) return 'transient';
+  return 'request';
+}
+
+/** HTTP failure from a cloud provider, carrying the status for retry logic. */
 export class CloudRequestError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly reason: CloudErrorReason;
+  constructor(status: number, message: string, reason?: CloudErrorReason) {
     super(message);
     this.name = 'CloudRequestError';
     this.status = status;
+    this.reason = reason ?? classifyCloudError(status, message);
   }
 }
 
@@ -166,21 +188,30 @@ export function rankCloudModels(provider: CloudProviderId, ids: string[]): strin
     .map((entry) => entry.id);
 }
 
+/**
+ * Pull a readable message out of a provider error body. Gemini's OpenAI-
+ * compatible POST errors arrive as a one-element array (`[{"error":{...}}]`)
+ * while its GET /models errors are a plain object, so unwrap both shapes
+ * before falling back to the whitespace-collapsed raw text.
+ */
 async function errorDetail(res: Response): Promise<string> {
   const raw = await res.text().catch(() => '');
   if (!raw) return '';
   try {
-    const parsed = JSON.parse(raw) as {
-      error?: { message?: unknown } | string;
-      message?: unknown;
-    };
-    const nested =
-      typeof parsed.error === 'object' && parsed.error !== null
-        ? parsed.error.message
-        : parsed.error;
-    const message = nested ?? parsed.message;
-    if (typeof message === 'string' && message.trim()) {
-      return message.trim().slice(0, 220);
+    const parsed = JSON.parse(raw) as unknown;
+    const root = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (root && typeof root === 'object') {
+      const record = root as { error?: unknown; message?: unknown };
+      let message: unknown;
+      if (typeof record.error === 'string') {
+        message = record.error;
+      } else if (record.error && typeof record.error === 'object') {
+        message = (record.error as { message?: unknown }).message;
+      }
+      if (message === undefined) message = record.message;
+      if (typeof message === 'string' && message.trim()) {
+        return message.trim().slice(0, 220);
+      }
     }
   } catch {
     // Non-JSON error body; fall through to the raw text.
@@ -188,19 +219,33 @@ async function errorDetail(res: Response): Promise<string> {
   return raw.replace(/\s+/g, ' ').trim().slice(0, 220);
 }
 
-function explainFailure(info: CloudProviderInfo, status: number, detail: string): string {
-  const base = `${info.label} request failed (${status})${detail ? `: ${detail}` : ''}`;
-  if (
-    status === 401 ||
-    status === 403 ||
-    (status === 400 && /key|auth|credential/i.test(detail))
-  ) {
-    return `${base}. Check that your ${info.label} API key is valid.`;
+function explainFailure(
+  info: CloudProviderInfo,
+  status: number,
+  detail: string,
+): { message: string; reason: CloudErrorReason } {
+  const reason = classifyCloudError(status, detail);
+  const cleanDetail = detail.replace(/[.!?。]+$/, '');
+  const base = `${info.label} request failed (${status})${cleanDetail ? `: ${cleanDetail}` : ''}`;
+  if (reason === 'auth') {
+    return {
+      message: `${base}. Check that your ${info.label} API key is valid.`,
+      reason,
+    };
   }
-  if (status === 429) {
-    return `${base}. Free-tier rate limit reached — wait a moment or try fewer rows per request.`;
+  if (reason === 'rate-limit') {
+    return {
+      message: `${base}. Free-tier rate limit reached — wait a moment or try fewer rows per request.`,
+      reason,
+    };
   }
-  return base;
+  if (reason === 'transient') {
+    return {
+      message: `${base}. The provider is temporarily busy — wait a moment, then click Generate again.`,
+      reason,
+    };
+  }
+  return { message: base, reason };
 }
 
 /** Ask the provider for its model catalog using the user's own key. */
@@ -215,6 +260,7 @@ export async function listCloudModels(
     throw new CloudRequestError(
       401,
       `${info.label} API key is missing — paste your free API key first.`,
+      'auth',
     );
   }
   const res = await fetchFn(`${info.baseUrl}/models`, {
@@ -224,7 +270,8 @@ export async function listCloudModels(
   });
   if (!res.ok) {
     const detail = await errorDetail(res);
-    throw new CloudRequestError(res.status, explainFailure(info, res.status, detail));
+    const explained = explainFailure(info, res.status, detail);
+    throw new CloudRequestError(res.status, explained.message, explained.reason);
   }
   const body = (await res.json().catch(() => null)) as {
     data?: { id?: unknown }[];
@@ -261,6 +308,7 @@ export async function completeViaCloud(
     throw new CloudRequestError(
       401,
       `${info.label} API key is missing — add your free key in the model settings.`,
+      'auth',
     );
   }
   const res = await fetchFn(`${info.baseUrl}/chat/completions`, {
@@ -291,7 +339,8 @@ export async function completeViaCloud(
   });
   if (!res.ok) {
     const detail = await errorDetail(res);
-    throw new CloudRequestError(res.status, explainFailure(info, res.status, detail));
+    const explained = explainFailure(info, res.status, detail);
+    throw new CloudRequestError(res.status, explained.message, explained.reason);
   }
   const body = (await res.json().catch(() => null)) as {
     choices?: { message?: { content?: unknown } }[];

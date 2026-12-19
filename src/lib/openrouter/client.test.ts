@@ -7,6 +7,7 @@ import {
   modelPriceLabel,
   OpenRouterDataPolicyError,
   OpenRouterProviderError,
+  OpenRouterRequestError,
   rankFreeModels,
   runCompletion,
   runTestCompletion,
@@ -98,6 +99,24 @@ describe('runCompletion', () => {
     expect(err.message).toContain('google/gemma-4-31b-it:free');
     expect(err.message).toContain('openrouter.ai/settings/privacy');
     expect(err.message).toContain('Free endpoints that may train');
+  });
+
+  it('turns a JSON 401 invalid-key reply into a readable reconnect message', async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({ error: { message: 'User not found.', code: 401 } }),
+          { status: 401 },
+        ),
+    );
+    const err = await runCompletion('k', 'x/y:free', { prompt: 'p' }, fetchMock).catch(
+      (e) => e,
+    );
+    expect(err).toBeInstanceOf(OpenRouterRequestError);
+    expect(err.status).toBe(401);
+    expect(err.message).toContain('rejected your API key (401): User not found.');
+    expect(err.message).toContain('Reconnect OpenRouter or paste a valid key');
+    expect(err.message).not.toContain('{"error"');
   });
 });
 
@@ -298,7 +317,9 @@ describe('runTestCompletion', () => {
 
   it('throws on rate limiting', async () => {
     const fetchMock = vi.fn(async () => new Response('slow down', { status: 429 }));
-    await expect(runTestCompletion('k', 'm', fetchMock)).rejects.toThrow('429');
+    await expect(runTestCompletion('k', 'm', fetchMock)).rejects.toThrow(
+      /429.*wait a moment and retry/,
+    );
   });
 
   it('surfaces an actionable OpenRouterProviderError when the account allow-list excludes every provider for the model', async () => {
@@ -372,7 +393,34 @@ describe('runTestCompletionOnFreeModels', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('stops on a data-policy 404 instead of trying every free model', async () => {
+  it('skips a data-policy 404 on one free model and completes on another', async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { model: string };
+      if (body.model === 'a:free') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message:
+                'No endpoints found matching your data policy (Free model training)',
+            },
+          }),
+          { status: 404 },
+        );
+      }
+      return ok(body.model);
+    });
+    const attempted: string[] = [];
+    const result = await runTestCompletionOnFreeModels(
+      'k',
+      models,
+      (m) => attempted.push(m.id),
+      fetchMock,
+    );
+    expect(result.model).toBe('b:free');
+    expect(attempted).toEqual(['a:free', 'b:free']);
+  });
+
+  it('surfaces the data-policy error when every free model is blocked by it', async () => {
     const fetchMock = vi.fn(
       async () =>
         new Response(
@@ -392,7 +440,51 @@ describe('runTestCompletionOnFreeModels', () => {
       fetchMock,
     ).catch((e) => e);
     expect(err).toBeInstanceOf(OpenRouterDataPolicyError);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(err.message).toContain('pick a different free model');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('skips a model-specific 429 and completes on another free model', async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { model: string };
+      if (body.model === 'a:free') {
+        return new Response(
+          JSON.stringify({ error: { message: 'Provider returned error', code: 429 } }),
+          { status: 429 },
+        );
+      }
+      return ok(body.model);
+    });
+    const attempted: string[] = [];
+    const result = await runTestCompletionOnFreeModels(
+      'k',
+      models,
+      (m) => attempted.push(m.id),
+      fetchMock,
+    );
+    expect(result.model).toBe('b:free');
+    expect(attempted).toEqual(['a:free', 'b:free']);
+  });
+
+  it('returns the rate-limit error when every free model is throttled', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ error: { message: 'Provider returned error', code: 429 } }),
+          { status: 429 },
+        ),
+    );
+    const err = await runTestCompletionOnFreeModels(
+      'k',
+      models,
+      () => {},
+      fetchMock,
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(OpenRouterRequestError);
+    expect(err.status).toBe(429);
+    expect(err.message).toContain('Provider returned error');
+    expect(err.message).toContain('wait a moment and retry');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('surfaces the provider error when every free model is restricted', async () => {

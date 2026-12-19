@@ -202,8 +202,9 @@ export class OpenRouterProviderError extends OpenRouterRequestError {
  * The 404 OpenRouter returns when the account's privacy / data-policy
  * settings exclude every endpoint for a free model ("No endpoints found
  * matching your data policy" / "0 endpoints ... guardrail restrictions and
- * data policy"). Every free model will fail the same way until the user
- * changes those settings, so stop at once with the fix.
+ * data policy"). Settings are account-wide, but reachability can still vary
+ * by model's provider, so a run stops with the fix while the connection test
+ * tries the next free model.
  */
 export class OpenRouterDataPolicyError extends OpenRouterRequestError {
   constructor(model: string, detail: string) {
@@ -211,7 +212,7 @@ export class OpenRouterDataPolicyError extends OpenRouterRequestError {
       404,
       `OpenRouter blocked “${model}” under your account's data-policy settings${
         detail ? ` (${detail.slice(0, 180)})` : ''
-      }. Free models usually require enabling “Free endpoints that may train on request data” and “Free endpoints that may publish prompts” at https://openrouter.ai/settings/privacy — then retry, or use an on-device model (no key) instead.`,
+      }. Free models usually require enabling “Free endpoints that may train on request data” and “Free endpoints that may publish prompts” at https://openrouter.ai/settings/privacy — then retry, pick a different free model, or use an on-device model (no key) instead.`,
     );
     this.name = 'OpenRouterDataPolicyError';
   }
@@ -229,16 +230,27 @@ function toCompletionError(
   bodyText: string,
   model: string,
 ): OpenRouterRequestError {
-  if (status === 404) {
-    try {
-      const parsed = JSON.parse(bodyText) as {
-        error?: {
-          message?: string;
-          metadata?: { available_providers?: string[]; requested_providers?: string[] };
-        };
-      };
-      const message = parsed.error?.message ?? '';
-      const meta = parsed.error?.metadata;
+  let parsedMessage = '';
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      error?:
+        | {
+            message?: unknown;
+            metadata?: { available_providers?: string[]; requested_providers?: string[] };
+          }
+        | string;
+      message?: unknown;
+    };
+    if (typeof parsed.error === 'string') parsedMessage = parsed.error;
+    else if (parsed.error && typeof parsed.error === 'object') {
+      parsedMessage =
+        typeof parsed.error.message === 'string' ? parsed.error.message : '';
+    }
+    if (!parsedMessage && typeof parsed.message === 'string')
+      parsedMessage = parsed.message;
+    if (status === 404 && parsed.error && typeof parsed.error === 'object') {
+      const message = parsedMessage;
+      const meta = parsed.error.metadata;
       if (meta && /no allowed providers/i.test(message)) {
         return new OpenRouterProviderError(
           model,
@@ -253,14 +265,24 @@ function toCompletionError(
       ) {
         return new OpenRouterDataPolicyError(model, message);
       }
-    } catch {
-      // Not the JSON shape we expected — fall through to the generic error.
     }
+  } catch {
+    // Not JSON — fall through with the raw body below.
   }
-  return new OpenRouterRequestError(
-    status,
-    `Completion failed (${status}): ${bodyText.slice(0, 300)}`,
-  );
+  if (status === 401 || status === 403) {
+    return new OpenRouterRequestError(
+      status,
+      `OpenRouter rejected your API key (${status})${parsedMessage ? `: ${parsedMessage}` : ''}. Reconnect OpenRouter or paste a valid key in the OpenRouter card.`,
+    );
+  }
+  const detail = parsedMessage ? parsedMessage.slice(0, 300) : bodyText.slice(0, 300);
+  if (status === 429) {
+    return new OpenRouterRequestError(
+      status,
+      `Completion failed (429): ${detail} — rate limit reached; wait a moment and retry.`,
+    );
+  }
+  return new OpenRouterRequestError(status, `Completion failed (${status}): ${detail}`);
 }
 
 const APP_HEADERS = {
@@ -346,7 +368,9 @@ export async function runTestCompletion(
           content: 'Reply with exactly: Brain Cells is connected.',
         },
       ],
-      max_tokens: 32,
+      // Reasoning models can spend a small token cap entirely on hidden
+      // reasoning and then return empty content; leave room for both.
+      max_tokens: 512,
     }),
   });
   if (!res.ok) {
@@ -377,6 +401,8 @@ export async function runTestCompletionOnFreeModels(
 ): Promise<CompletionResult> {
   if (!models.length) throw new Error('No :free models in the catalog');
   let lastProviderError: OpenRouterProviderError | undefined;
+  let lastDataPolicyError: OpenRouterDataPolicyError | undefined;
+  let lastRateLimitError: OpenRouterRequestError | undefined;
   let lastEmptyError: Error | undefined;
   for (const model of models) {
     onAttempt(model);
@@ -387,17 +413,32 @@ export async function runTestCompletionOnFreeModels(
         lastProviderError = err;
         continue; // This model's providers are all disallowed — try the next.
       }
+      if (err instanceof OpenRouterDataPolicyError) {
+        // Data-policy reachability is per endpoint's requirements; a blocked
+        // model doesn't prove another free model is blocked too.
+        lastDataPolicyError = err;
+        continue;
+      }
+      // A 429 here can be a specific upstream provider throttling one free
+      // model ("Provider returned error") rather than the account's own rate
+      // limit, so try the remaining free models before giving up.
+      if (err instanceof OpenRouterRequestError && err.status === 429) {
+        lastRateLimitError = err;
+        continue;
+      }
       // A specialized model that answered without text isn't proof the key
       // is broken — move on to the next free model.
       if (err instanceof Error && /contained no text/i.test(err.message)) {
         lastEmptyError = err;
         continue;
       }
-      throw err; // Bad key, rate limit, network: not something another model fixes.
+      throw err; // Bad key, network: not something another model fixes.
     }
   }
   throw (
     lastProviderError ??
+    lastDataPolicyError ??
+    lastRateLimitError ??
     lastEmptyError ??
     new Error('No reachable :free models — none of the catalog’s free models completed.')
   );

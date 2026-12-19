@@ -5,6 +5,7 @@ import {
   OpenRouterRequestError,
 } from '../openrouter/client';
 import { batchValuesSchema, echoBatchSchema, SINGLE_VALUE_SCHEMA } from './batch';
+import { CloudRequestError } from './cloudEndpoint';
 import { batchMaxTokens, type GenerateOptions, generateColumn } from './generate';
 import type { CompletionProvider, CompletionRequest } from './provider';
 
@@ -746,6 +747,150 @@ describe('generateColumn', () => {
     await vi.runAllTimersAsync();
     const result = await run;
     expect(result.reason).toBe('too-many-failures');
+  });
+
+  it('retries transient cloud endpoint 503s with backoff on unmetered runs and reports progress', async () => {
+    vi.useFakeTimers();
+    cells = [null];
+    let calls = 0;
+    const activities: string[] = [];
+    const run = generateColumn(
+      options({
+        batchSize: 1,
+        onProgress: (p) => {
+          if (p.activity) activities.push(p.activity);
+        },
+        provider: provider(async () => {
+          calls++;
+          if (calls <= 2) {
+            throw new CloudRequestError(
+              503,
+              'Google Gemini request failed (503): This model is currently experiencing high demand. The provider is temporarily busy — wait a moment, then click Generate again.',
+              'transient',
+            );
+          }
+          return 'recovered';
+        }),
+      }),
+    );
+    await vi.runAllTimersAsync();
+    const result = await run;
+    expect(result.reason).toBe('complete');
+    expect(cells).toEqual(['recovered']);
+    expect(calls).toBe(3); // 2 backoff retries (5s + 15s), then success
+    expect(activities.join(' ')).toContain('request failed (503) — retrying in 5s');
+    expect(activities.join(' ')).toContain('request failed (503) — retrying in 15s');
+  });
+
+  it('does not fall back to single-row requests after a batch transient outage exhausts retries', async () => {
+    vi.useFakeTimers();
+    inputs = { A: ['a', 'b', 'c'] };
+    let calls = 0;
+    const run = generateColumn(
+      options({
+        template: 'Use {{A}}',
+        batchSize: 3,
+        provider: provider(async () => {
+          calls++;
+          throw new CloudRequestError(
+            503,
+            'Google Gemini request failed (503): This model is currently experiencing high demand. The provider is temporarily busy — wait a moment, then click Generate again.',
+            'transient',
+          );
+        }),
+      }),
+    );
+    await vi.runAllTimersAsync();
+    const result = await run;
+    expect(result.reason).toBe('too-many-failures');
+    expect(calls).toBe(3); // batch attempt + 2 backoff retries; no per-row repeat
+    expect(result.notes.at(-1)).toContain('Rows 1–3 failed');
+    expect(result.notes.at(-1)).toContain('temporarily busy');
+    expect(result.notes.at(-1)).not.toContain('requested one at a time');
+  });
+
+  it('does not retry a cloud invalid-key 400 (auth) as if it were a schema rejection', async () => {
+    cells = [null];
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        provider: provider(async () => {
+          calls++;
+          throw new CloudRequestError(
+            400,
+            'Google Gemini request failed (400): Please pass a valid API key. Check that your Google Gemini API key is valid.',
+            'auth',
+          );
+        }),
+      }),
+    );
+    expect(result.reason).toBe('too-many-failures');
+    expect(calls).toBe(1);
+    expect(result.notes.at(-1)).toContain('Row 1 failed');
+    expect(result.notes.at(-1)).toContain('valid API key');
+  });
+
+  it('does not fall back to per-row requests when a cloud batch hits an auth error', async () => {
+    inputs = { A: ['a', 'b', 'c'] };
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'Use {{A}}',
+        batchSize: 3,
+        provider: provider(async () => {
+          calls++;
+          throw new CloudRequestError(
+            400,
+            'Google Gemini request failed (400): Please pass a valid API key. Check that your Google Gemini API key is valid.',
+            'auth',
+          );
+        }),
+      }),
+    );
+    expect(result.reason).toBe('too-many-failures');
+    expect(calls).toBe(1);
+    expect(result.notes.at(-1)).toContain('Rows 1–3 failed');
+    expect(result.notes.join(' ')).not.toContain('requested one at a time');
+  });
+
+  it('blames the single fallback row, not the whole batch, when fallback fails', async () => {
+    inputs = { A: ['a', 'b', 'c'] };
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'Use {{A}}',
+        batchSize: 3,
+        provider: provider(async () => {
+          calls++;
+          throw new Error(calls === 1 ? 'context window exceeded' : 'single row broke');
+        }),
+      }),
+    );
+    expect(result.reason).toBe('too-many-failures');
+    expect(calls).toBe(2); // batch, then the first single fallback
+    expect(result.notes.at(-1)).toBe('Row 1 failed: single row broke');
+    expect(result.notes.join(' ')).toContain('A combined request for 3 rows failed');
+  });
+
+  it('blames the actual list-mode fallback row when its single request fails', async () => {
+    cells = [null, null, null];
+    let calls = 0;
+    const result = await generateColumn(
+      options({
+        template: 'names of dog breeds',
+        batchSize: 3,
+        provider: provider(async () => {
+          calls++;
+          if (calls === 1) return '["Labrador","Pug"]'; // first two fresh, third falls back
+          throw new Error('third value request broke');
+        }),
+      }),
+    );
+    expect(result.reason).toBe('complete');
+    expect(result.generated).toBe(2);
+    expect(result.partial).toBe(true);
+    expect(cells).toEqual(['Labrador', 'Pug', null]);
+    expect(result.notes.at(-1)).toBe('Row 3 failed: third value request broke');
   });
 
   it('treats an aborted request as a clean stop, not a failure', async () => {

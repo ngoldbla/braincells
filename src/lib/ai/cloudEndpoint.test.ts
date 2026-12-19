@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CloudRequestError,
+  classifyCloudError,
   cloudModelId,
   cloudModelKey,
   cloudProviderOf,
@@ -231,5 +233,68 @@ describe('completeViaCloud', () => {
     await expect(
       completeViaCloud('groq/x', { system: 's', prompt: 'p' }, empty, 'k'),
     ).rejects.toThrow(/returned no text/);
+  });
+
+  it('unwraps Gemini array-wrapped 503 errors and classifies them as transient', async () => {
+    const highDemand = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          '[{\n  "error": {\n    "code": 503,\n    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",\n    "status": "UNAVAILABLE"\n  }\n}]',
+          { status: 503, headers: { 'Content-Type': 'application/json; charset=UTF-8' } },
+        ),
+    );
+    const err = await completeViaCloud(
+      'gemini/gemini-flash-latest',
+      { system: 's', prompt: 'p' },
+      highDemand,
+      'k',
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(CloudRequestError);
+    expect(err.status).toBe(503);
+    expect(err.reason).toBe('transient');
+    expect(err.message).toContain(
+      'Google Gemini request failed (503): This model is currently experiencing high demand',
+    );
+    expect(err.message).toContain('temporarily busy');
+    expect(err.message).not.toContain('[{');
+    expect(err.message).not.toContain('..');
+  });
+
+  it('unwraps Gemini array-wrapped 400 invalid-key errors and classifies them as auth', async () => {
+    const badKey = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          '[{\n  "error": {\n    "code": 400,\n    "message": "Please pass a valid API key",\n    "status": "INVALID_ARGUMENT"\n  }\n}]',
+          { status: 400 },
+        ),
+    );
+    const err = await completeViaCloud(
+      'gemini/gemini-2.5-flash',
+      { system: 's', prompt: 'p' },
+      badKey,
+      'k',
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(CloudRequestError);
+    expect(err.reason).toBe('auth');
+    expect(err.message).toBe(
+      'Google Gemini request failed (400): Please pass a valid API key. Check that your Google Gemini API key is valid.',
+    );
+    expect(err.message).not.toContain('[{\n');
+  });
+});
+
+describe('classifyCloudError', () => {
+  it('separates auth, rate limits, transient outages, and plain request errors', () => {
+    expect(classifyCloudError(401, 'Invalid API Key')).toBe('auth');
+    expect(classifyCloudError(400, 'Please pass a valid API key')).toBe('auth');
+    expect(classifyCloudError(400, 'Missing or invalid Authorization header.')).toBe(
+      'auth',
+    );
+    expect(classifyCloudError(429, 'rate limit')).toBe('rate-limit');
+    expect(classifyCloudError(503, 'high demand')).toBe('transient');
+    expect(classifyCloudError(500, 'boom')).toBe('transient');
+    expect(classifyCloudError(400, 'response_format json_schema is not supported')).toBe(
+      'request',
+    );
   });
 });

@@ -61,11 +61,13 @@ export function createProvider(model: string, apiKey: string | null): Completion
         try {
           return await completeViaEndpoint(model, { ...req, responseSchema });
         } catch (err) {
+          // Only a 400/422 signals a schema rejection; auth, missing-model,
+          // timeout and rate-limit responses must surface as-is on the first
+          // call instead of being doubled.
           if (
             responseSchema &&
             err instanceof EndpointRequestError &&
-            err.status >= 400 &&
-            err.status < 500
+            (err.status === 400 || err.status === 422)
           ) {
             const text = await completeViaEndpoint(model, {
               ...req,
@@ -95,11 +97,7 @@ export function createProvider(model: string, apiKey: string | null): Completion
           if (
             responseSchema &&
             err instanceof CloudRequestError &&
-            err.status >= 400 &&
-            err.status < 500 &&
-            err.status !== 401 &&
-            err.status !== 403 &&
-            err.status !== 429
+            err.reason === 'request'
           ) {
             const text = await completeViaCloud(model, {
               ...req,

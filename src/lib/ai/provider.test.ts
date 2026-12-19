@@ -142,5 +142,33 @@ describe('createProvider', () => {
       auth.complete({ system: 's', prompt: 'p', responseSchema: schema }),
     ).rejects.toThrow('bad key');
     expect(completeViaCloudMock).toHaveBeenCalledTimes(1);
+
+    completeViaCloudMock.mockReset();
+    completeViaCloudMock.mockRejectedValue(
+      new CloudRequestError(
+        400,
+        'Google Gemini request failed (400): Please pass a valid API key.',
+      ),
+    );
+    const badGeminiKey = createProvider('gemini/gemini-2.5-flash', null);
+    await expect(
+      badGeminiKey.complete({ system: 's', prompt: 'p', responseSchema: schema }),
+    ).rejects.toThrow('valid API key');
+    // Gemini reports an invalid key as 400 — not a schema rejection.
+    expect(completeViaCloudMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not double a local-server auth or rate-limit error to retry the schema', async () => {
+    for (const status of [401, 404, 429]) {
+      completeViaEndpointMock.mockReset();
+      completeViaEndpointMock.mockRejectedValue(
+        new EndpointRequestError(status, `server said ${status}`),
+      );
+      const p = createProvider('endpoint/bonsai', null);
+      await expect(
+        p.complete({ system: 's', prompt: 'p', responseSchema: { type: 'object' } }),
+      ).rejects.toThrow(`server said ${status}`);
+      expect(completeViaEndpointMock).toHaveBeenCalledTimes(1);
+    }
   });
 });

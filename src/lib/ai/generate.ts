@@ -41,6 +41,8 @@ import {
   SYSTEM_PROMPT,
 } from './batch';
 import { getBudget, recordAttempt, remaining } from './budget';
+import { CloudRequestError } from './cloudEndpoint';
+import { EndpointRequestError } from './endpoint';
 import { isAbortError } from './local';
 import type { CompletionProvider } from './provider';
 import { extractRefs } from './template';
@@ -49,6 +51,9 @@ import { extractRefs } from './template';
 const MIN_REQUEST_INTERVAL_MS = 3100;
 /** Backoff delays after consecutive retryable failures; then give up. */
 const RETRY_BACKOFF_MS = [5_000, 15_000, 45_000];
+/** Shorter backoff for unmetered cloud/local endpoints: enough to ride out a
+ * transient "high demand" 503 or burst limit without stalling for minutes. */
+const UNMETERED_RETRY_BACKOFF_MS = [5_000, 15_000];
 /** Abort the run after this many consecutive failed requests. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 /** Validated cells included as few-shot examples per prompt (PRD R13). */
@@ -77,7 +82,7 @@ export function batchMaxTokens(rows: number): number {
 }
 
 /** Statuses worth retrying: rate limit and transient server-side failures. */
-const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
 export interface GenerateOptions {
   sheetId: string;
@@ -179,12 +184,37 @@ function requestSignal(user: AbortSignal | undefined): AbortSignal | undefined {
   return typeof AbortSignal.any === 'function' ? AbortSignal.any(signals) : signals[0];
 }
 
+function errorStatus(err: unknown): number | null {
+  if (
+    err instanceof OpenRouterRequestError ||
+    err instanceof CloudRequestError ||
+    err instanceof EndpointRequestError
+  ) {
+    return err.status;
+  }
+  return null;
+}
+
 /** Failures worth a backoff-and-retry rather than a strike against the run. */
 function isTransient(err: unknown): boolean {
-  if (err instanceof OpenRouterRequestError) return RETRYABLE_STATUSES.has(err.status);
+  const status = errorStatus(err);
+  if (status !== null) return RETRYABLE_STATUSES.has(status);
   // Network failure (fetch rejects with TypeError) or the per-request timeout.
   if (err instanceof TypeError) return true;
   return err instanceof DOMException && err.name === 'TimeoutError';
+}
+
+/**
+ * Failures that asking rows one at a time cannot fix: an outage/rate limit
+ * already exhausted its retries, and a bad key or forbidden request would be
+ * repeated identically for every row. Other batch errors (context overflow,
+ * schema rejection) still fall back to per-row requests.
+ */
+function shouldSkipSingleFallback(err: unknown): boolean {
+  if (isTransient(err)) return true;
+  if (err instanceof CloudRequestError && err.reason === 'auth') return true;
+  const status = errorStatus(err);
+  return status === 401 || status === 403;
 }
 
 /**
@@ -228,10 +258,15 @@ async function requestWithBudget(
       // The user's Stop aborts the in-flight request; that's a clean stop,
       // not a failure.
       if (opts.signal?.aborted || opts.shouldStop()) return null;
-      if (metered && isTransient(err)) {
-        const backoff = RETRY_BACKOFF_MS[attempt];
+      // Transient failures back off and retry on every provider: OpenRouter's
+      // rate limits/5xx, a free cloud endpoint's 503 "high demand" or burst
+      // limit, and a local server restarting. A persistent failure then
+      // surfaces to the run (on-device WebLLM keeps its own single attempt).
+      if (isTransient(err)) {
+        const schedule = metered ? RETRY_BACKOFF_MS : UNMETERED_RETRY_BACKOFF_MS;
+        const backoff = schedule[attempt];
         if (backoff === undefined) throw err;
-        const status = err instanceof OpenRouterRequestError ? err.status : null;
+        const status = errorStatus(err);
         report(
           status === 429
             ? `rate limited — waiting ${Math.round(backoff / 1000)}s`
@@ -439,6 +474,12 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
       return { rowId, values };
     });
     report(`generating rows ${processed + 1}–${processed + batch.length} of ${target}`);
+    /** Which row(s) the in-flight attempt actually covers, so a failure after
+     * a batch-to-single fallback doesn't blame the whole original batch. */
+    let failureScope =
+      batch.length === 1
+        ? `Row ${processed + 1}`
+        : `Rows ${processed + 1}–${processed + batch.length}`;
 
     try {
       if (batch.length === 1 && listMode) {
@@ -475,7 +516,9 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
         } catch (err) {
           // Unmetered models may reject a big batch (e.g. the 4k context of
           // Qwen 0.5B); ask rows one at a time instead of failing the run.
-          if (metered) throw err;
+          // A transient outage already backed off and retried inside
+          // requestWithBudget, and an auth error won't improve per row.
+          if (metered || shouldSkipSingleFallback(err)) throw err;
           batchFailed = true;
           notes.push(
             `A combined request for ${batch.length} values failed (${
@@ -498,9 +541,11 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
           );
         }
         let stopRun = false;
-        for (const row of batch.slice(fresh.length)) {
-          if (listExhausted) break;
+        for (let i = fresh.length; i < batch.length; i++) {
+          const row = batch[i];
+          if (!row || listExhausted) break;
           if (opts.shouldStop() || (metered && remaining(getBudget()) <= 0)) break;
+          failureScope = `Row ${processed + i + 1}`;
           const value = await requestListValue();
           if (value === null) {
             stopRun = true;
@@ -528,8 +573,10 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
           );
         } catch (err) {
           // Unmetered models can overflow their context on a large batch;
-          // retry the rows individually instead of failing the whole run.
-          if (metered) throw err;
+          // retry the rows individually instead of failing the whole run. A
+          // transient failure already exhausted its retries for the batch,
+          // and an auth error would fail identically for every row.
+          if (metered || shouldSkipSingleFallback(err)) throw err;
           batchFailed = true;
           notes.push(
             `A combined request for ${batch.length} rows failed (${
@@ -540,9 +587,11 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
         if (text === null && !batchFailed) break;
         const matchedRows: PendingRow[] = [];
         const matchedTexts: string[] = [];
-        const unmatched: PendingRow[] = [];
+        const unmatched: { row: PendingRow; index: number }[] = [];
         if (batchFailed) {
-          unmatched.push(...batch);
+          batch.forEach((row, index) => {
+            unmatched.push({ row, index });
+          });
         } else {
           // Outputs are matched to rows by their echoed inputs, never trusted
           // positionally; rows the response couldn't cover are retried one at
@@ -558,7 +607,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
               matchedRows.push(row);
               matchedTexts.push(value);
             } else {
-              unmatched.push(row);
+              unmatched.push({ row, index: i });
             }
           });
           if (matchedRows.length) await writeResults(matchedRows, matchedTexts);
@@ -570,8 +619,9 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
             );
           }
           let stopRun = false;
-          for (const row of unmatched) {
+          for (const { row, index } of unmatched) {
             if (opts.shouldStop() || (metered && remaining(getBudget()) <= 0)) break;
+            failureScope = `Row ${processed + index + 1}`;
             const single = await requestWithBudget(
               opts,
               buildSinglePrompt(opts.template, row.values, examples),
@@ -602,9 +652,7 @@ export async function generateColumn(opts: GenerateOptions): Promise<GenerateRes
       }
       consecutiveFailures++;
       notes.push(
-        `Rows ${processed + 1}–${processed + batch.length} failed: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+        `${failureScope} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
       if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
         return finish('too-many-failures');
