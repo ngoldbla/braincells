@@ -67,6 +67,17 @@ const EXPORT_LABEL: Record<ExportFormat, string> = {
   parquet: 'Parquet',
 };
 
+interface AiColumnDialogState {
+  kind: 'ai-column';
+  existingName?: string;
+  preset?: {
+    name: string;
+    template: string;
+    note?: string;
+    starterId?: StarterId;
+  };
+}
+
 function SheetView() {
   const searchParams = useSearchParams();
   const sheetId = searchParams.get('id');
@@ -93,16 +104,7 @@ function SheetView() {
     | { kind: 'rename-sheet' }
     | { kind: 'rename-column'; name: string }
     | { kind: 'drop-column'; name: string }
-    | {
-        kind: 'ai-column';
-        existingName?: string;
-        preset?: {
-          name: string;
-          template: string;
-          note?: string;
-          starterId?: StarterId;
-        };
-      }
+    | AiColumnDialogState
     | { kind: 'view-prompt'; column: string; rowId: number }
     | null
   >(null);
@@ -125,6 +127,22 @@ function SheetView() {
   // A column the grid should scroll into view — new columns are appended at
   // the far right, off-screen on narrow viewports.
   const [revealColumn, setRevealColumn] = useState<{ name: string } | null>(null);
+
+  // Open the AI column dialog with fresh blank-column knowledge already in
+  // hand, so blank-sheet guidance is present on first paint instead of
+  // flickering in after an async query.
+  const openAiColumn = useCallback(
+    async (next: AiColumnDialogState) => {
+      if (!sheetId) return;
+      try {
+        setEmptyColumns(await getEmptyColumnNames(sheetId));
+      } catch {
+        setEmptyColumns([]);
+      }
+      setDialog(next);
+    },
+    [sheetId],
+  );
 
   const refresh = useCallback(async () => {
     if (!sheetId) return;
@@ -207,7 +225,7 @@ function SheetView() {
     } else if (example) {
       preset = example;
     }
-    setDialog({ kind: 'ai-column', preset });
+    void openAiColumn({ kind: 'ai-column', preset });
     // Strip the one-shot params without a Next navigation. router.replace()
     // re-suspends useSearchParams and, on hosts that normalize the path (Vercel
     // drops the trailing slash), reloads the page - closing the dialog we just
@@ -225,6 +243,7 @@ function SheetView() {
     requestedAi,
     guideChecked,
     guideOpen,
+    openAiColumn,
   ]);
 
   // Name the tab after the open sheet so several sheets are distinguishable.
@@ -413,7 +432,6 @@ function SheetView() {
   useEffect(() => {
     if (dialog?.kind !== 'ai-column' || !sheetId) return;
     let stale = false;
-    setEmptyColumns([]);
     getEmptyColumnNames(sheetId)
       .then((names) => {
         if (!stale) setEmptyColumns(names);
@@ -476,7 +494,7 @@ function SheetView() {
         <button
           className="btn-primary shrink-0 px-3 py-1.5 text-sm"
           disabled={busy !== null || aiJob !== null}
-          onClick={() => setDialog({ kind: 'ai-column' })}
+          onClick={() => void openAiColumn({ kind: 'ai-column' })}
         >
           + AI column
         </button>
@@ -640,7 +658,9 @@ function SheetView() {
           revealColumn={revealColumn}
           onRenameColumn={(name) => setDialog({ kind: 'rename-column', name })}
           onDropColumn={(name) => setDialog({ kind: 'drop-column', name })}
-          onConfigureAI={(name) => setDialog({ kind: 'ai-column', existingName: name })}
+          onConfigureAI={(name) =>
+            void openAiColumn({ kind: 'ai-column', existingName: name })
+          }
           onViewPrompt={(column, rowId) =>
             setDialog({ kind: 'view-prompt', column, rowId })
           }
