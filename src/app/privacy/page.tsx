@@ -95,16 +95,17 @@ export default function PrivacyPage() {
               stay in this browser until you delete them or clear the site&rsquo;s data.
             </li>
             <li>
-              Settings: the last model you picked, your local server address, today&rsquo;s
-              count of OpenRouter requests, and whether you have seen the guide.
+              Settings: the last model you picked, your local server address,
+              today&rsquo;s count of OpenRouter requests, and whether you have seen the
+              guide.
             </li>
             <li>
               Any keys you add for OpenRouter, Google Gemini, Groq or a local server. We
               never receive them.
             </li>
             <li>
-              While you connect OpenRouter, a short-lived sign-in check and your unfinished
-              AI column, so you can pick up where you left off.
+              While you connect OpenRouter, a short-lived sign-in check and your
+              unfinished AI column, so you can pick up where you left off.
             </li>
             <li>On-device AI models you download.</li>
           </ul>
@@ -135,7 +136,9 @@ export default function PrivacyPage() {
               writes Parquet files. Your sheets are not sent.
             </li>
             <li>
-              <strong className="font-medium text-ink">A server on your own machine</strong>
+              <strong className="font-medium text-ink">
+                A server on your own machine
+              </strong>
               : when you choose a model, the site looks for Ollama, LM Studio or a similar
               server on your computer. That stays on your computer.
             </li>
