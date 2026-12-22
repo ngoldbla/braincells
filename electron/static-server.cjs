@@ -87,7 +87,10 @@ function resolveFile(root, requestUrl) {
 function startStaticServer(root) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
-      const file = resolveFile(root, req.url || '/');
+      // The website's page counting and its consent banner. Neither belongs in the
+      // desktop app: nothing is counted here, so there is nothing to ask.
+      const isWebsiteOnly = (req.url || '').split('?')[0] === '/consent.js';
+      const file = isWebsiteOnly ? null : resolveFile(root, req.url || '/');
       if (!file) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not found');

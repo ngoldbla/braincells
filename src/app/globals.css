@@ -64,6 +64,22 @@
     Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif;
 }
 
+/* Consent banner (public/consent.js): the tokens above, so it follows dark mode. */
+:root {
+  --consent-bg: var(--color-canvas);
+  --consent-fg: var(--color-ink);
+  --consent-muted: var(--color-body);
+  --consent-accent: var(--color-primary);
+  --consent-accent-fg: var(--color-on-primary);
+  --consent-border: var(--color-ink);
+  --consent-border-width: 2px;
+  --consent-radius: 0;
+  --consent-button-radius: 0;
+  --consent-shadow: none;
+  --consent-font: var(--font-sans);
+  --consent-focus: var(--color-info-border);
+}
+
 /*
  * Dark mode: the same token system with surfaces and ink flipped. Every
  * component styles itself through the tokens, so overriding them here (and

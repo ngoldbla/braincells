@@ -212,6 +212,13 @@ const browser = await chromium.launch({
 async function openExample(context, id) {
   const page = await context.newPage();
   await page.addInitScript(mockEngine, OUTPUTS);
+  // Keep the page-count question out of the screenshots.
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'site-consent',
+      JSON.stringify({ v: 1, analytics: false, at: Date.now() }),
+    );
+  });
   await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
   await page.waitForSelector(`button[data-example="${id}"]`, { timeout: 60000 });
   await page.click(`button[data-example="${id}"]`);

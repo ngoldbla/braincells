@@ -98,9 +98,25 @@ const fail = (name, err) => {
 
 // Pre-mark the guided walkthrough as seen for most scenarios; the dedicated
 // guide test opens a fresh profile without this so the tour actually appears.
+// The page-count question is answered "no" for the same reason: its banner
+// would sit on top of the controls. It has its own check below.
+const answerConsent = () => {
+  try {
+    if (localStorage.getItem('site-consent')) return;
+    localStorage.setItem(
+      'site-consent',
+      JSON.stringify({ v: 1, analytics: false, at: Date.now() }),
+    );
+  } catch {}
+};
 const skipGuide = () => {
   try {
     localStorage.setItem('braincells.guide.v1', 'seen');
+    if (localStorage.getItem('site-consent')) return;
+    localStorage.setItem(
+      'site-consent',
+      JSON.stringify({ v: 1, analytics: false, at: Date.now() }),
+    );
   } catch {}
 };
 
@@ -1518,6 +1534,7 @@ try {
 // be replayed from the overflow menu.
 try {
   const guideCtx = await browser.newContext();
+  await guideCtx.addInitScript(answerConsent);
   const gp = await guideCtx.newPage();
   try {
     await gp.addInitScript(() => {
@@ -2857,6 +2874,40 @@ try {
   fail('WebKit compatibility storage', e.message);
 } finally {
   if (webkitBrowser) await webkitBrowser.close();
+}
+
+// Page counting waits for a yes, survives a reload, and can be taken back.
+try {
+  const consentCtx = await browser.newContext();
+  const cp = await consentCtx.newPage();
+  const counted = [];
+  await cp.route('**/_vercel/insights/**', (route) => {
+    counted.push(route.request().url());
+    return route.fulfill({ contentType: 'text/javascript', body: '' });
+  });
+  try {
+    await cp.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    const banner = cp.getByRole('dialog', { name: 'Can we count your visit?' });
+    await banner.waitFor({ timeout: 15000 });
+    if (counted.length) throw new Error('analytics loaded before any answer');
+    await banner.getByRole('button', { name: 'Accept' }).click();
+    await cp.waitForFunction(() => window.siteConsent.granted(), null, { timeout: 5000 });
+    await cp.waitForTimeout(300);
+    if (!counted.length) throw new Error('analytics did not load after Accept');
+    await cp.click('footer [data-consent-open]');
+    await banner.getByRole('button', { name: 'Reject' }).click();
+    counted.length = 0;
+    await cp.reload({ waitUntil: 'networkidle' });
+    if (counted.length) throw new Error('analytics loaded after the yes was taken back');
+    if (await banner.isVisible()) throw new Error('banner asked again after an answer');
+    await cp.goto(`${BASE}/privacy/`, { waitUntil: 'networkidle' });
+    await cp.waitForSelector('h1:has-text("Privacy")', { timeout: 15000 });
+    ok('page counting waits for consent and can be withdrawn');
+  } finally {
+    await consentCtx.close();
+  }
+} catch (e) {
+  fail('page counting consent', e.message);
 }
 
 // --- teardown & summary -----------------------------------------------------
