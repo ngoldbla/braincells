@@ -239,8 +239,8 @@ export default function HomePage() {
             </h1>
             <p className="mt-7 max-w-xl text-lg leading-relaxed tracking-[0.16px] text-body">
               Import a CSV, describe a new column in plain English, and free AI models
-              fill in every row — right here in your browser. No accounts, no uploads, no
-              server ever sees your data.
+              fill in every row. No accounts. With an on-device model, your data stays on
+              your machine.
             </p>
             <div className="mt-9 flex flex-wrap items-center gap-3">
               <button
