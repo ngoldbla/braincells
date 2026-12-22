@@ -9,7 +9,7 @@ const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 export const metadata: Metadata = {
   title: 'Brain Cells',
   description:
-    'Free, open-source, local-first AI spreadsheet. Your data never leaves your browser.',
+    'Free, open-source, local-first AI spreadsheet with on-device models by default.',
 };
 
 /**

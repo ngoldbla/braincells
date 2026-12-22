@@ -166,7 +166,7 @@ export default function HomePage() {
                   <span aria-hidden>◆</span>
                   <span className="px-6">No servers</span>
                   <span aria-hidden>◆</span>
-                  <span className="px-6">Your data never leaves this browser</span>
+                  <span className="px-6">On-device AI by default</span>
                   <span aria-hidden>◆</span>
                 </span>
               ))}
@@ -500,7 +500,9 @@ export default function HomePage() {
               </p>
               <p className="mt-2 max-w-md text-sm leading-relaxed tracking-[0.16px] text-muted">
                 Open source (Apache-2.0), inspired by Hugging Face AI Sheets. No accounts,
-                no server storage — everything stays on your machine.
+                no server storage. With on-device models your data stays on your machine,
+                and cloud models get what you send them. Our website counts page views
+                without cookies.
               </p>
             </div>
             <a
