@@ -61,7 +61,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* Overlay editor mount point required by Glide Data Grid */}
         <div id="portal" className="fixed top-0 left-0 z-[9999]" />
         {/* Vercel Web Analytics: cookieless page view counts */}
-        <script dangerouslySetInnerHTML={{ __html: String.raw`window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments)};window.va('beforeSend',function(e){var u=new URL(e.url);u.search='';u.hash='';return{type:e.type,url:u.toString()}});` }} />
+        <script defer src="/analytics.js" />
         <script defer src="/_vercel/insights/script.js" />
       </body>
     </html>
