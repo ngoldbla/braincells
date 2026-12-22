@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!out", "!.next", "!pnpm-lock.yaml"]
+    "includes": ["**", "!out", "!.next", "!pnpm-lock.yaml", "!public/consent.js"]
   },
   "formatter": {
     "enabled": true,

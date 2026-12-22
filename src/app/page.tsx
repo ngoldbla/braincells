@@ -502,17 +502,32 @@ export default function HomePage() {
                 Open source (Apache-2.0), inspired by Hugging Face AI Sheets. No accounts,
                 no server storage. With on-device models your data stays on your machine,
                 and cloud models get what you send them. Our website counts page views
-                without cookies.
+                only if you say yes, and without cookies.
               </p>
             </div>
-            <a
-              href="https://github.com/ngoldbla/braincells"
-              target="_blank"
-              rel="noreferrer"
-              className="text-[11px] font-medium uppercase tracking-[0.2em] text-ink underline decoration-2 underline-offset-4 hover:text-link"
-            >
-              View source on GitHub
-            </a>
+            <div className="flex flex-wrap gap-x-6 gap-y-3">
+              <a
+                href="/privacy/"
+                className="text-[11px] font-medium uppercase tracking-[0.2em] text-ink underline decoration-2 underline-offset-4 hover:text-link"
+              >
+                Privacy
+              </a>
+              <a
+                href="/privacy/"
+                data-consent-open=""
+                className="text-[11px] font-medium uppercase tracking-[0.2em] text-ink underline decoration-2 underline-offset-4 hover:text-link"
+              >
+                Privacy choices
+              </a>
+              <a
+                href="https://github.com/ngoldbla/braincells"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] font-medium uppercase tracking-[0.2em] text-ink underline decoration-2 underline-offset-4 hover:text-link"
+              >
+                View source on GitHub
+              </a>
+            </div>
           </div>
         </footer>
       </main>

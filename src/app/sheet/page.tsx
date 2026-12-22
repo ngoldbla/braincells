@@ -572,6 +572,15 @@ function SheetView() {
               >
                 How this works
               </button>
+              <a
+                href="/privacy/"
+                data-consent-open=""
+                role="menuitem"
+                className="block w-full px-2.5 py-2 text-left text-sm text-ink hover:bg-surface-soft"
+                onClick={() => setMenuOpen(false)}
+              >
+                Privacy choices
+              </a>
             </div>
           )}
         </div>

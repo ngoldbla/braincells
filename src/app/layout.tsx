@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
+import Script from 'next/script';
 import './globals.css';
 
 // Inter stands in for Airtable's licensed Haas Grotesk; weights stay at
@@ -60,9 +61,17 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {children}
         {/* Overlay editor mount point required by Glide Data Grid */}
         <div id="portal" className="fixed top-0 left-0 z-[9999]" />
-        {/* Vercel Web Analytics: cookieless page view counts */}
+        {/* Page view counts: analytics.js strips addresses, consent.js asks first
+            and only loads Vercel Web Analytics after a yes. The desktop app does
+            not serve consent.js (electron/static-server.cjs), so it never asks
+            and never counts. */}
         <script defer src="/analytics.js" />
-        <script defer src="/_vercel/insights/script.js" />
+        <Script
+          src="/consent.js"
+          strategy="afterInteractive"
+          data-site="Brain Cells"
+          data-privacy="/privacy/"
+        />
       </body>
     </html>
   );

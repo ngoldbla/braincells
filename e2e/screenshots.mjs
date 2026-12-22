@@ -81,6 +81,10 @@ await page.addInitScript(() => {
   globalThis.BRAINCELLS_DUCKDB_EXTENSION_REPO = `${location.origin}/extensions`;
   try {
     localStorage.setItem('braincells.guide.v1', 'seen');
+    localStorage.setItem(
+      'site-consent',
+      JSON.stringify({ v: 1, analytics: false, at: Date.now() }),
+    );
   } catch {}
 });
 
