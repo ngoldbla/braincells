@@ -502,7 +502,7 @@ export default function HomePage() {
                 Open source (Apache-2.0), inspired by Hugging Face AI Sheets. No accounts,
                 no server storage. With on-device models your data stays on your machine,
                 and cloud models get what you send them. Our website counts page views
-                only if you say yes, and without cookies.
+                without cookies, and where the law requires it, only if you say yes.
               </p>
             </div>
             <div className="flex flex-wrap gap-x-6 gap-y-3">
