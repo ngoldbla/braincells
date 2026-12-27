@@ -501,7 +501,8 @@ export default function HomePage() {
               <p className="mt-2 max-w-md text-sm leading-relaxed tracking-[0.16px] text-muted">
                 Open source (Apache-2.0), inspired by Hugging Face AI Sheets. No accounts,
                 no server storage. With on-device models your data stays on your machine,
-                and cloud models get what you send them. Our website counts page views without cookies, and where the law requires it, only if you say yes.
+                and cloud models get what you send them. Our website counts page views
+                without cookies, and where the law requires it, only if you say yes.
               </p>
             </div>
             <div className="flex flex-wrap gap-x-6 gap-y-3">

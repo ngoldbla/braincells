@@ -49,7 +49,12 @@ export default function PrivacyPage() {
         </Section>
 
         <Section title="Page counting">
-          <p>In Europe, the UK and other places where the law requires your permission first, we count visits only if you say yes. Elsewhere we count visits unless you turn it off under “Privacy choices”. We tell the two apart by your device’s time zone, which is not sent to us.</p>
+          <p>
+            In Europe, the UK and other places where the law requires your permission
+            first, we count visits only if you say yes. Elsewhere we count visits unless
+            you turn it off under “Privacy choices”. We tell the two apart by your
+            device’s time zone, which is not sent to us.
+          </p>
           <p>
             We use Vercel Web Analytics to see which pages get visited. It records the
             time, the page address, the site you came from, your rough location (country,
@@ -63,9 +68,9 @@ export default function PrivacyPage() {
             are never part of a page count.
           </p>
           <p>
-            Where we ask you first, our legal basis is your consent (GDPR article 6(1)(a)). We can view these
-            counts for 12 months; Vercel may keep them longer. Vercel Inc., in the United
-            States, processes this data for us.
+            Where we ask you first, our legal basis is your consent (GDPR article
+            6(1)(a)). We can view these counts for 12 months; Vercel may keep them longer.
+            Vercel Inc., in the United States, processes this data for us.
           </p>
           <p>The desktop app does not count anything.</p>
         </Section>
