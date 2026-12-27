@@ -35,7 +35,7 @@ export default function PrivacyPage() {
         <h1 className="text-[clamp(40px,7vw,72px)] font-light leading-none tracking-[-0.02em] text-ink">
           Privacy
         </h1>
-        <p className="mt-4 mb-10 text-sm text-muted">Last updated December 22, 2026</p>
+        <p className="mt-4 mb-10 text-sm text-muted">Last updated December 27, 2026</p>
 
         <Section title="Who is responsible">
           <p>
@@ -48,7 +48,8 @@ export default function PrivacyPage() {
           </p>
         </Section>
 
-        <Section title="Page counting, only if you say yes">
+        <Section title="Page counting">
+          <p>In Europe, the UK and other places where the law requires your permission first, we count visits only if you say yes. Elsewhere we count visits unless you turn it off under “Privacy choices”. We tell the two apart by your device’s time zone, which is not sent to us.</p>
           <p>
             We use Vercel Web Analytics to see which pages get visited. It records the
             time, the page address, the site you came from, your rough location (country,
@@ -62,7 +63,7 @@ export default function PrivacyPage() {
             are never part of a page count.
           </p>
           <p>
-            Our legal basis is your consent (GDPR article 6(1)(a)). We can view these
+            Where we ask you first, our legal basis is your consent (GDPR article 6(1)(a)). We can view these
             counts for 12 months; Vercel may keep them longer. Vercel Inc., in the United
             States, processes this data for us.
           </p>

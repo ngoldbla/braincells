@@ -1,4 +1,5 @@
-/*! Site consent. Nothing is counted until the visitor says yes. */
+/*! Site consent. Where the law needs a yes (Europe, the UK and a few other places) nothing is
+    counted until the visitor gives one. Elsewhere Vercel Web Analytics counts unless turned off. */
 (function () {
   'use strict';
   if (window.siteConsent) return;
@@ -27,7 +28,31 @@
     return null;
   }
 
+  // Where a visitor must say yes before being counted, judged by the device's time zone.
+  // Nothing is sent anywhere to work this out. An unknown zone counts as "must ask".
+  var ASK_ZONES = new RegExp('^(' + [
+    'Europe/.*', 'Arctic/.*', 'Atlantic/(Azores|Canary|Faroe|Faeroe|Madeira|Reykjavik)',
+    'Africa/(Ceuta|Lagos)', 'Asia/(Nicosia|Famagusta)', // EU, EEA, UK and neighbours; Nigeria
+    'America/(Cayenne|Guadeloupe|Marigot|Martinique)', 'Indian/(Mayotte|Reunion)', // EU territories
+    'America/(Toronto|Montreal)', // Quebec shares its zone with Ontario
+    'America/(Araguaina|Bahia|Belem|Boa_Vista|Campo_Grande|Cuiaba|Eirunepe|Fortaleza|Maceio|Manaus|Noronha|Porto_Velho|Recife|Rio_Branco|Santarem|Sao_Paulo)', 'Brazil/.*',
+    'Asia/(Shanghai|Urumqi|Chongqing|Harbin|Seoul|Kolkata|Calcutta|Riyadh|Bangkok|Ho_Chi_Minh|Saigon)'
+  ].join('|') + ')$');
+
+  function mustAsk() {
+    var zone = '';
+    try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* unknown */ }
+    if (!zone || zone.indexOf('/') < 0 || zone.indexOf('Etc/') === 0) return true;
+    return ASK_ZONES.test(zone);
+  }
+
+  var ask = mustAsk();
   var choice = read(); // true, false, or null when not asked yet
+
+  // Page counting only. Everything else on a site still waits for an explicit yes.
+  function counting() {
+    return choice === true || (choice === null && !ask && !navigator.globalPrivacyControl);
+  }
   var listeners = [];
 
   // Vercel's script reads window.vaq on load. Take over the beforeSend filter so that
@@ -43,7 +68,7 @@
   };
 
   function filter(event) {
-    if (choice !== true) return null;
+    if (!counting()) return null;
     if (siteFilter) return siteFilter(event);
     var url = new URL(event.url, location.origin);
     url.search = '';
@@ -54,17 +79,19 @@
     return copy;
   }
 
-  var loaded = false;
+  var counterLoaded = false;
+  var tagsLoaded = false;
   function activate() {
-    if (loaded || choice !== true) return;
-    loaded = true;
-    if (cfg.vercel) {
+    if (cfg.vercel && !counterLoaded && counting()) {
+      counterLoaded = true;
       window.vaq = [['beforeSend', filter]];
       var s = document.createElement('script');
       s.src = '/_vercel/insights/script.js';
       s.defer = true;
       document.head.appendChild(s);
     }
+    if (tagsLoaded || choice !== true) return;
+    tagsLoaded = true;
     // Other tags the site holds back: <script type="text/plain" data-consent="analytics" ...>
     Array.prototype.forEach.call(document.querySelectorAll('script[type="text/plain"][data-consent="analytics"]'), function (old) {
       var el = document.createElement('script');
@@ -164,20 +191,25 @@
     if (card) card.remove();
     if (floatButton) floatButton.hidden = true;
     card = el('div', { 'class': 'card', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'sc-title', 'aria-describedby': 'sc-body' });
-    card.appendChild(el('h2', { id: 'sc-title' }, cfg.kids ? 'Grown-ups: can we count visits?' : 'Can we count your visit?'));
+    var title = ask ? (cfg.kids ? 'Grown-ups: can we count visits?' : 'Can we count your visit?') : 'Visit counting';
+    card.appendChild(el('h2', { id: 'sc-title' }, title));
     var body = el('div', { id: 'sc-body' });
     if (cfg.kids) body.appendChild(el('p', {}, 'Kids, please ask a grown-up to answer this.'));
-    body.appendChild(el('p', {}, 'If you say yes, ' + cfg.site + ' counts page views with Vercel Web Analytics. It sets no cookies. ' +
-      'It records the page, the site you came from, your rough location, and your device and browser type. Nothing is counted unless you say yes.'));
-    if (reopened) body.appendChild(el('p', {}, choice === true ? 'Right now: counting is on.' : 'Right now: counting is off.'));
+    var what = ' It sets no cookies. It records the page, the site you came from, your rough location, and your device and browser type.';
+    body.appendChild(el('p', {}, ask
+      ? 'If you say yes, ' + cfg.site + ' counts page views with Vercel Web Analytics.' + what + ' Nothing is counted unless you say yes.'
+      : cfg.site + ' counts page views with Vercel Web Analytics.' + what + ' You can turn counting off here.'));
+    if (reopened) body.appendChild(el('p', {}, counting() ? 'Right now: counting is on.' : 'Right now: counting is off.'));
     var link = el('p', {});
     link.appendChild(el('a', { href: cfg.privacy }, 'Privacy details'));
     body.appendChild(link);
     card.appendChild(body);
 
     var row = el('div', { 'class': 'row' });
-    var reject = button(cfg.kids ? 'No thanks' : 'Reject', function () { save(false); close(); });
-    var accept = button(cfg.kids ? 'Grown-up: allow' : 'Accept', function () {
+    var reject = button(!ask ? (counting() ? 'Turn off' : 'Keep off') : cfg.kids ? 'No thanks' : 'Reject', function () { save(false); close(); });
+    var accept = button(!ask ? (counting() ? 'Keep on' : 'Turn on') : cfg.kids ? 'Grown-up: allow' : 'Accept', function () {
+      if (!ask && counting()) return close(); // already on: nothing to store
+      // Kids' sites check for a grown-up before switching counting on.
       if (cfg.kids) return gate(row);
       save(true); close();
     });
@@ -249,7 +281,7 @@
     if (framed) return; // embedded pages follow the stored choice and never ask
     build();
     // Global Privacy Control is taken as a no until the visitor says otherwise.
-    if (choice === null && !navigator.globalPrivacyControl) show();
+    if (choice === null && ask && !navigator.globalPrivacyControl) show();
   }
 
   if (document.body) start();
